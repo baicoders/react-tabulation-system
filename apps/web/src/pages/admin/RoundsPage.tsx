@@ -340,7 +340,7 @@ function CategoryBlock({ category, heading, showCutWeight, canDelete, onChange }
   );
 }
 
-function AddCriterionForm({ categoryId, onChange }: { categoryId: number; onChange: () => void }) {
+export function AddCriterionForm({ categoryId, onChange }: { categoryId: number; onChange: () => void }) {
   const [name, setName] = useState('');
   const [min, setMin] = useState('1');
   const [max, setMax] = useState('10');

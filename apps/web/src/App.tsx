@@ -2,7 +2,9 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { useAuth, type Role } from './auth/AuthContext';
 import { LoginPage } from './pages/LoginPage';
-import { AdminLayout } from './pages/admin/AdminLayout';
+import { AdvancementCutsPage } from './pages/admin/AdvancementCutsPage';
+import { EventCategoriesPage } from './pages/admin/EventCategoriesPage';
+import { AdminLayout, useAdmin } from './pages/admin/AdminLayout';
 import { CandidatesPage } from './pages/admin/CandidatesPage';
 import { EventDetailsPage } from './pages/admin/EventDetailsPage';
 import { EventOverviewPage } from './pages/admin/EventOverviewPage';
@@ -22,6 +24,13 @@ function RequireRole({ role, children }: { role: Role; children: ReactNode }) {
   return <>{children}</>;
 }
 
+function EventWorkspace({ screen }: { screen: 'overview' | 'setup' | 'cuts' }) {
+  const { event } = useAdmin();
+  if (!event) return <p>Loading event…</p>;
+  if (event.explicitCuts) return screen === 'cuts' ? <AdvancementCutsPage key={event.id} eventId={event.id} /> : <EventCategoriesPage key={event.id + screen} event={event} overview={screen === 'overview'} />;
+  return screen === 'overview' ? <EventOverviewPage /> : <RoundsPage />;
+}
+
 export function App() {
   return (
     <Routes>
@@ -38,10 +47,12 @@ export function App() {
         <Route path="events" element={<EventsPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="design-system" element={<DesignSystemPage />} />
-        <Route path="events/:eventId" element={<EventOverviewPage />} />
+        <Route path="events/:eventId" element={<EventWorkspace screen="overview" />} />
         <Route path="events/:eventId/candidates" element={<CandidatesPage />} />
         <Route path="events/:eventId/groups" element={<GroupsPage />} />
-        <Route path="events/:eventId/rounds" element={<RoundsPage />} />
+        <Route path="events/:eventId/rounds" element={<EventWorkspace screen="setup" />} />
+        <Route path="events/:eventId/categories" element={<EventWorkspace screen="setup" />} />
+        <Route path="events/:eventId/cuts" element={<EventWorkspace screen="cuts" />} />
         <Route path="events/:eventId/judges" element={<JudgesPage />} />
         <Route path="events/:eventId/details" element={<EventDetailsPage />} />
         <Route path="events/:eventId/reports" element={<ReportsPage />} />

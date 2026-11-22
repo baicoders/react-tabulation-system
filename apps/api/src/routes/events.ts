@@ -41,7 +41,7 @@ eventsRouter.get('/:id', async (req, res) => {
 
 eventsRouter.post('/', async (req, res) => {
   const data = eventSchema.parse(req.body);
-  res.status(201).json(await prisma.event.create({ data }));
+  res.status(201).json(await prisma.event.create({ data: { ...data, explicitCuts: true } }));
 });
 
 eventsRouter.patch('/:id', async (req, res) => {
@@ -52,6 +52,12 @@ eventsRouter.patch('/:id', async (req, res) => {
     const live = await prisma.event.findFirst({ where: { status: 'ACTIVE', id: { not: eventId } } });
     if (live) return res.status(409).json({ error: `${live.name} is live. Finish it before making another event live.` });
   }
+  if (data.testingMode === false && await prisma.event.count({
+    where: { id: eventId, explicitCuts: true, testingMode: true, rounds: { some: { status: 'CLOSED', OR: [
+      { categories: { some: { criteria: { some: { scores: { some: { isTest: true } } } } } } },
+      { pairs: { some: { votes: { some: { isTest: true } } } } },
+    ] } } },
+  })) return res.status(409).json({ error: 'Finalized results contain rehearsal ballots. Use a separate event for official scoring.' });
   const updated = await prisma.event.update({ where: { id: eventId }, data });
   publish(eventId, { type: 'event' });
   res.json(updated);

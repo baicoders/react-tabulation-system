@@ -14,6 +14,7 @@ export function useResource<T>(path: string | null) {
     setLoading(true);
     api<T>(path, { signal: controller.signal })
       .then((res) => {
+        if (controller.signal.aborted) return;
         setData(res);
         setError(null);
       })

@@ -29,8 +29,9 @@ interface SheetCategory {
 }
 
 interface Sheet {
-  event: { id: number; name: string; testingMode: boolean };
+  event: { id: number; name: string; testingMode: boolean; explicitCuts: boolean };
   judge: { id: number; name: string };
+  categories?: SheetCategory[];
   rounds: { id: number; name: string; entries: number; categories: SheetCategory[] }[];
   pairRounds: PairRound[];
   notScoring: string[];
@@ -173,10 +174,9 @@ export function ScoreSheetPage() {
   }, [photo]);
   const openPhoto = useCallback((row: Row) => setPhoto(row), []);
 
-  const categories = useMemo(() => (sheet.data?.rounds ?? []).flatMap((r) => r.categories.map((c) => ({ ...c, roundName: r.name }))), [sheet.data]);
+  const categories = useMemo(() => sheet.data?.categories?.map(c => ({ ...c, roundName: c.name })) ?? (sheet.data?.rounds ?? []).flatMap((r) => r.categories.map((c) => ({ ...c, roundName: r.name }))), [sheet.data]);
   const category = categories.find((c) => c.id === categoryId) ?? null;
-  // Only one round is open at a time; a pair-vote round shows the pair picker instead of the score table.
-  const pairRound = sheet.data?.pairRounds[0] ?? null;
+  const pairRounds = sheet.data?.pairRounds ?? [];
 
   // Start on the first category that still needs scores; move on when the open round changes.
   useEffect(() => {
@@ -368,11 +368,11 @@ export function ScoreSheetPage() {
               Couldn’t load your score sheet. <button className="link-btn" onClick={sheet.reload}>Retry</button>
             </p>
           )}
-          {sheet.data && categories.length === 0 && !pairRound && (
+          {sheet.data && categories.length === 0 && !pairRounds.length && (
             <div className="title-row">
               <div>
-                <h1>{sheet.data.notScoring.length ? `You are not scoring ${sheet.data.notScoring.join(' or ')}` : 'No round is open'}</h1>
-                <p className="sub">{sheet.data.notScoring.length ? 'The tabulator set the other judges to score it. Check again when the next round opens.' : 'The tabulator opens each round when it starts. Check again once they say it is open.'}</p>
+                <h1>{sheet.data.notScoring.length ? `You are not scoring ${sheet.data.notScoring.join(' or ')}` : sheet.data.event.explicitCuts ? 'No category is open' : 'No round is open'}</h1>
+                <p className="sub">{sheet.data.notScoring.length ? 'The tabulator set the other judges to score it. Check again when the next round opens.' : 'Check again when the tabulator opens your next ballot.'}</p>
               </div>
               <div className="actions">
                 <button className="btn" onClick={sheet.reload}>
@@ -382,9 +382,9 @@ export function ScoreSheetPage() {
             </div>
           )}
 
-          {pairRound && <PairVotePanel round={pairRound} onChange={sheet.reload} />}
 
-          {!pairRound && category && (
+
+          {category && (
             <>
               <div className="title-row">
                 <div>
@@ -466,6 +466,7 @@ export function ScoreSheetPage() {
               )}
             </>
           )}
+          {pairRounds.map(r => <PairVotePanel key={r.id} round={r} onChange={sheet.reload} />)}
         </div>
       </main>
       <dialog ref={photoDialog} className="candidate-photo-dialog" aria-label={photo ? `Photo of ${photo.name}` : 'Candidate photo'} onClose={() => setPhoto(null)}>

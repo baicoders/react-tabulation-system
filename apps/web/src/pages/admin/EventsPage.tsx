@@ -78,7 +78,7 @@ export function EventsPage() {
               <th className="n hide-phone">Date</th>
               <th className="n">Candidates</th>
               <th className="n hide-phone">Judges</th>
-              <th className="n hide-phone">Rounds</th>
+              <th className="n hide-phone">Ballots</th>
               <th>Status</th>
             </tr>
           </thead>

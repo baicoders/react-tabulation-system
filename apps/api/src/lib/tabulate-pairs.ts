@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import { pictureUrls } from './images';
 import type { JudgeProgress, StandingRow } from './tabulate';
@@ -28,11 +29,11 @@ export interface PairTally {
  * A pair-vote round (for example Deba Teh): each judge picks one winner per pair.
  * A pair's winner has the most submitted votes. There is no ranking across different pairs.
  */
-export async function tabulatePairRound(roundId: number) {
-  const round = await prisma.round.findUniqueOrThrow({
+export async function tabulatePairRound(roundId: number, db: Prisma.TransactionClient = prisma) {
+  const round = await db.round.findUniqueOrThrow({
     where: { id: roundId },
     include: {
-      event: { select: { testingMode: true } },
+      event: { select: { testingMode: true, explicitCuts: true } },
       entries: { include: { candidate: { select: { id: true, number: true, name: true, picturePath: true } } } },
       pairs: {
         orderBy: { order: 'asc' },
@@ -54,10 +55,10 @@ export async function tabulatePairRound(roundId: number) {
   });
 
   // Every judge in the event votes in a pair round. A pair is decided only once all of them have submitted.
-  const judges = await prisma.judge.findMany({ where: { eventId: round.eventId }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
+  const judges = await db.judge.findMany({ where: { eventId: round.eventId, ...(round.event.explicitCuts ? { categories: { some: { category: { roundId } } } } : {}) }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
 
   const pairs: PairTally[] = round.pairs.map((p) => {
-    const votes = p.votes.filter(countsVote);
+    const votes = p.votes.filter(v => countsVote(v) && judges.some(j => j.id === v.judgeId));
     const submitted = votes.filter((v) => v.status === 'SUBMITTED');
     const votesA = submitted.filter((v) => v.winnerId === p.candidateAId).length;
     const votesB = submitted.filter((v) => v.winnerId === p.candidateBId).length;

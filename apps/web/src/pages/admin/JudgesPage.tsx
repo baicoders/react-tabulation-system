@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../../api/client';
-import type { Judge, Round } from '../../api/types';
+import type { Judge } from '../../api/types';
+import { useCategoryRubrics } from '../../hooks/useCategoryRubrics';
 import { Initial } from '../../components/Initial';
 import { useDebouncedCallback, useLiveUpdates } from '../../hooks/useLiveUpdates';
 import { useResource } from '../../hooks/useResource';
@@ -19,10 +20,10 @@ const columnLabel = (c: Column) => (c.name === c.roundName ? c.roundName : `${c.
 export function JudgesPage() {
   const { event, reloadEvent } = useAdmin();
   const judges = useResource<Judge[]>(event ? `/events/${event.id}/judges` : null);
-  const rounds = useResource<Round[]>(event ? `/events/${event.id}/rounds` : null);
+  const rubrics = useCategoryRubrics(event);
   // Submissions and assignment changes arrive live; a round closing also locks its columns.
   const refreshJudges = useDebouncedCallback(() => judges.reload());
-  const refreshRounds = useDebouncedCallback(() => rounds.reload());
+  const refreshRounds = useDebouncedCallback(() => rubrics.reload());
   useLiveUpdates(event?.id, (notice) => {
     refreshJudges();
     if (notice.type === 'round') refreshRounds();
@@ -35,10 +36,8 @@ export function JudgesPage() {
   if (!event) return <p className="muted">Loading event…</p>;
 
   // One column per scored category, in round order. Pair-vote rounds have no categories: every judge votes in them.
-  const columns: Column[] = (rounds.data ?? []).flatMap((r) =>
-    r.categories.map((c) => ({ id: c.id, name: c.name, roundName: r.name, closed: r.status === 'CLOSED' })),
-  );
-  const pairRounds = (rounds.data ?? []).filter((r) => r.kind === 'PAIR_VOTE');
+  const columns: Column[] = (rubrics.data ?? []).map(c => ({ ...c, closed: event.explicitCuts ? c.status !== 'PENDING' : c.status === 'CLOSED' }));
+  const pairRounds = event.explicitCuts ? [] : event.rounds.filter(r => r.kind === 'PAIR_VOTE');
   const list = judges.data ?? [];
   const perColumn = (cid: number) => list.filter((j) => j.categoryIds.includes(cid)).length;
   const uncovered = columns.filter((c) => !c.closed && perColumn(c.id) === 0);
@@ -91,7 +90,7 @@ export function JudgesPage() {
 
       <div className="toolbar">
         <span className="muted">
-          {plural(list.length, 'judge')}, {plural(columns.length, 'scored category', 'scored categories')}
+          {plural(list.length, 'judge')}, {plural(columns.length, 'category', 'categories')}
         </span>
         <span className="spacer" />
         {saving && <span className="meta">Saving…</span>}
@@ -99,7 +98,7 @@ export function JudgesPage() {
       {error && <p className="error">{error}</p>}
       {uncovered.length > 0 && list.length > 0 && (
         <p className="notice" style={{ marginBottom: 12 }}>
-          No judge scores {uncovered.map(columnLabel).join(', ')}. Tick at least one judge, or that part of the round goes unscored.
+          No judge scores {uncovered.map(columnLabel).join(', ')}. Tick at least one judge, before opening that category.
         </p>
       )}
 
@@ -112,7 +111,7 @@ export function JudgesPage() {
                 <th key={c.id} className="center hide-phone">
                   {c.roundName}
                   {c.name !== c.roundName && <span className="sub">{c.name}</span>}
-                  {c.closed && <span className="sub">Closed</span>}
+                  {c.closed && <span className="sub">Locked</span>}
                 </th>
               ))}
               <th className="n">Scores</th>
@@ -162,7 +161,7 @@ export function JudgesPage() {
           {list.length > 0 && columns.length > 0 && (
             <tfoot className="hide-phone">
               <tr>
-                <td className="muted">Judges per round</td>
+                <td className="muted">Judges per category</td>
                 {columns.map((c) => {
                   const n = perColumn(c.id);
                   return (
@@ -186,7 +185,7 @@ export function JudgesPage() {
       <p className="meta" style={{ marginTop: 12 }}>
         {pairRounds.length > 0 &&
           `${pairRounds.map((r) => r.name).join(' and ')} ${pairRounds.length === 1 ? 'is a pair vote, so every judge votes in it' : 'are pair votes, so every judge votes in them'}. `}
-        Who scores a closed round is fixed; reopen the round to change it.
+        {event.explicitCuts ? 'Assignments are fixed when the category opens.' : 'Reopen a closed round to change its assignments.'}
       </p>
     </section>
   );
@@ -228,7 +227,7 @@ function AddJudgeForm({ eventId, categoryIds, onClose, onAdded }: { eventId: num
         </label>
       </div>
       {error && <p className="error" style={{ marginTop: 12 }}>{error}</p>}
-      {saved && !error && <p className="muted" style={{ marginTop: 12 }}>{saved} They score every round that is not closed; untick any they skip below.</p>}
+      {saved && !error && <p className="muted" style={{ marginTop: 12 }}>{saved} Their available categories are selected below.</p>}
       <div className="form-actions">
         <button className="btn primary" type="submit">
           Add judge

@@ -4,6 +4,7 @@ export type TieBreak = 'SHARED_RANK' | 'CATEGORY_SCORE' | 'FIRST_PLACE_COUNT' | 
 export type RoundStatus = 'PENDING' | 'OPEN' | 'CLOSED';
 
 export interface EventListItem {
+  explicitCuts: boolean;
   id: number;
   name: string;
   date: string | null;
@@ -86,4 +87,19 @@ export interface Branding {
   logoUrl: string | null;
   brandColor: string | null;
   liveEvent: { name: string; date: string | null; venue: string | null } | null;
+}
+
+export interface EventCategory {
+  id: number;
+  name: string;
+  eventId: number;
+  order: number;
+  kind: RoundKind;
+  status: RoundStatus;
+  rubricId: number;
+  criteria: Criterion[];
+  judgeIds: number[];
+  entries: number;
+  fieldCut: { id: number; name: string } | null;
+  dropExtremes: boolean;
 }

@@ -53,6 +53,8 @@ model Event {
   date        DateTime?
   venue       String?
   status      EventStatus @default(DRAFT)
+  explicitCuts Boolean @default(false)
+  cuts        AdvancementCut[]
   testingMode Boolean     @default(false)
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
@@ -127,6 +129,8 @@ model Round {
   event           Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
   categories      Category[]
   entries         RoundEntry[]
+  fieldCutId      Int?
+  fieldCut        AdvancementCut? @relation(fields: [fieldCutId], references: [id], onDelete: SetNull)
   pairs           Pair[]
 
   @@unique([eventId, order])
@@ -260,4 +264,23 @@ model Settings {
   logoPath     String?
   brandColor   String?
   updatedAt    DateTime @default(now()) @updatedAt
+}
+
+// Immutable selection decision. Its roster, source formula and destination labels survive renames.
+model AdvancementCut {
+  id           Int      @id @default(autoincrement())
+  eventId      Int
+  event        Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  name         String
+  method       String
+  sourceIds    Int[]
+  weights      Decimal[] @db.Decimal(12,4)
+  count        Int?
+  includeTies  Boolean
+  roster       Json
+  destinations Json
+  targets      Round[]
+  createdAt    DateTime @default(now())
+
+  @@index([eventId])
 }
