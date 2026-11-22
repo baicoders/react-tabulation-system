@@ -7,6 +7,7 @@ import { UPLOADS_DIR } from './lib/images';
 import { MAX_PHOTO_MB } from './lib/upload';
 import { authRouter } from './routes/auth';
 import { candidatesRouter } from './routes/candidates';
+import { eventCategories, CategoryActionError } from './routes/event-categories';
 import { eventsRouter } from './routes/events';
 import { importRouter } from './routes/import';
 import { judgeRouter } from './routes/judge';
@@ -36,6 +37,7 @@ export function createApp() {
   // Live updates before eventsRouter, which is admin only: judges listen too.
   app.use('/api', liveRouter);
   app.use('/api', judgeRouter);
+  app.use('/api', eventCategories);
   app.use('/api', roundsRouter);
   app.use('/api', reportsRouter);
   app.use('/api', importRouter);
@@ -49,6 +51,7 @@ export function createApp() {
 
   // express-async-errors forwards rejected promises from async handlers to here.
   app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (err instanceof CategoryActionError) return res.status(err.status).json({ error: err.message });
     if (err instanceof IncompatibleMeasurementsError) return res.status(400).json({ error: err.message });
     // Upload problems (a photo over the size limit) are the user's to fix, so they get a plain message, not a 500.
     if (err instanceof multer.MulterError) {

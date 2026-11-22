@@ -12,6 +12,14 @@ export const roundsRouter = Router();
 const admin = requireRole('admin');
 const id = z.coerce.number().int().positive();
 
+// Old clients cannot run the linear advancement workflow on a category-first event.
+roundsRouter.use('/rounds/:id', admin, async (req, res, next) => {
+  if (req.method === 'GET') return next();
+  const round = await prisma.round.findUnique({ where: { id: id.parse(req.params.id) }, include: { event: { select: { explicitCuts: true } } } });
+  if (!round?.event.explicitCuts) return next();
+  return res.status(409).json({ error: 'Use the category controls for this event.' });
+});
+
 async function audit(eventId: number, actor: string, action: string, details: object) {
   await prisma.auditLog.create({ data: { eventId, actor, action, details } });
 }
@@ -181,6 +189,7 @@ roundsRouter.post('/rounds/:id/reset-scores', admin, async (req, res) => {
 // back to not started. Only while testing mode is on, so it cannot wipe a real night by accident.
 roundsRouter.post('/events/:eventId/start-over', admin, async (req, res) => {
   const event = await prisma.event.findUniqueOrThrow({ where: { id: id.parse(req.params.eventId) } });
+  if (event.explicitCuts) return res.status(409).json({ error: 'Create a new rehearsal to preserve recorded cuts and ballots.' });
   if (!event.testingMode) return res.status(409).json({ error: 'Turn on testing mode first. Start over is for rehearsals only.' });
   const roundIds = (await prisma.round.findMany({ where: { eventId: event.id }, select: { id: true } })).map((r) => r.id);
   const [scores, votes] = await prisma.$transaction([

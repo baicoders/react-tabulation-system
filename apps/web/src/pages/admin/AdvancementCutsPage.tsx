@@ -1,0 +1,80 @@
+import { useState, type FormEvent } from 'react';
+import { api } from '../../api/client';
+import type { EventCategory } from '../../api/types';
+import { useResource } from '../../hooks/useResource';
+import { useAction } from './EventCategoriesPage';
+import { useAdmin } from './AdminLayout';
+
+interface Candidate { id: number; number: number; name: string }
+interface Preview { roster: (Candidate & { score: string | null; rank: number | null })[]; destinations: { id: number; name: string }[] }
+interface Cut extends Preview { id: number; name: string; method: string; sourceIds: number[]; weights: number[]; count: number | null }
+function toggle(list: number[], id: number) { return list.includes(id) ? list.filter(i => i !== id) : [...list, id]; }
+
+export function AdvancementCutsPage({ eventId }: { eventId: number }) {
+  const root = `/events/${eventId}`;
+  const { reloadEvent } = useAdmin();
+  const categories = useResource<EventCategory[]>(root + '/categories');
+  const candidates = useResource<Candidate[]>(root + '/cut-candidates');
+  const cuts = useResource<Cut[]>(root + '/cuts');
+  const [name, setName] = useState('');
+  const [method, setMethod] = useState('RANKED');
+  const [sources, setSources] = useState<number[]>([]);
+  const [weights, setWeights] = useState<Record<number, string>>({});
+  const [targets, setTargets] = useState<number[]>([]);
+  const [selected, setSelected] = useState<number[]>([]);
+  const [count, setCount] = useState('5');
+  const [ties, setTies] = useState(false);
+  const [reviewed, setPreview] = useState<(Preview & { fingerprint: string; request: string }) | null>(null);
+  const { run, error, busy } = useAction(() => {});
+  const all = categories.data ?? [];
+  const ranked = method === 'RANKED';
+  const possibleSources = all.filter(c => c.kind === 'SCORED' && c.status === 'CLOSED');
+  const firstAllowed = ranked ? Math.max(0, ...all.filter(c => sources.includes(c.id)).map(c => c.order)) : 0;
+  const possibleTargets = all.filter(c => c.status === 'PENDING' && !c.fieldCut && c.order > firstAllowed);
+  const targetIds = possibleTargets.filter(c => targets.includes(c.id)).map(c => c.id);
+  const body = { name, method, targetIds, ...(ranked ? { sourceIds: sources, weights: sources.map(id => Number(weights[id] ?? '1')), count: Number(count), includeTies: ties } : { candidateIds: selected }) };
+  const request = JSON.stringify(body);
+  const preview = reviewed?.request === request ? reviewed : null;
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    void run(async () => {
+      if (!preview) {
+        const snapshot = await api<Preview & { fingerprint: string }>(root + '/cuts/preview', { method: 'POST', body: request });
+        setPreview({ ...snapshot, request });
+        return;
+      }
+      setPreview(null);
+      await api(root + '/cuts', { method: 'POST', body: JSON.stringify({ ...body, fingerprint: preview.fingerprint }) });
+      setPreview(null); setName(''); setSources([]); setSelected([]); setTargets([]); setTies(false);
+      cuts.reload(); categories.reload(); reloadEvent();
+    });
+  }
+  return <section><div className="title-row"><div><h1>Advancement cuts</h1><p className="sub">Choose one field and apply it to one or more later categories.</p></div></div>
+    <form className="form-panel" onSubmit={submit} onChange={() => setPreview(null)}>
+      <div className="form-row"><label className="field">Cut name<input className="input" required value={name} placeholder="Top 10 finalists" onChange={e => setName(e.target.value)} /></label>
+        <label className="field">Selection method<select className="input" value={method} onChange={e => setMethod(e.target.value)}><option value="RANKED">Finalized category scores</option><option value="MANUAL">Manual selection</option></select></label></div>
+      {ranked ? <>
+        <h2 className="section-title">Source categories</h2><p className="muted">Only candidates scored in every selected category are eligible. The ranking uses the weighted average of their finalized scores out of 100.</p>
+        {!possibleSources.length && <p>No finalized scored categories yet.</p>}
+        {possibleSources.map(c => <div className="toolbar" key={c.id}><label><input type="checkbox" checked={sources.includes(c.id)} onChange={() => setSources(toggle(sources, c.id))} /> {c.name}</label>
+          {sources.includes(c.id) && <label>Weight <input className="input num" style={{ width: 90 }} type="number" required min="0.0001" max="10000" step="0.0001" value={weights[c.id] ?? '1'} onChange={e => setWeights({ ...weights, [c.id]: e.target.value })} /></label>}</div>)}
+        <div className="toolbar"><label>Advance top <input className="input num" style={{ width: 80 }} type="number" required min="1" value={count} onChange={e => setCount(e.target.value)} /></label>
+          <label><input type="checkbox" checked={ties} onChange={e => setTies(e.target.checked)} /> Include all ties at the cutoff</label></div>
+      </> : <><h2 className="section-title">Candidates</h2><div className="cut-picker">{candidates.data?.map(c => <label key={c.id}><input type="checkbox" checked={selected.includes(c.id)} onChange={() => setSelected(toggle(selected, c.id))} /> #{c.number} {c.name}</label>)}</div></>}
+      <h2 className="section-title">Destination categories</h2>
+      {possibleTargets.length ? <div className="cut-picker">{possibleTargets.map(c => <label key={c.id}><input type="checkbox" checked={targetIds.includes(c.id)} onChange={() => setTargets(toggle(targets, c.id))} /> {c.name}</label>)}</div> : <p>No eligible pending destinations.</p>}
+      {preview && <Roster result={preview} />}
+      {(error || categories.error || candidates.error || cuts.error) && <p className="error" role="alert">{error || categories.error || candidates.error || cuts.error}</p>}
+      <div className="form-actions"><button className="btn primary" disabled={busy || !targetIds.length || !(ranked ? sources : selected).length}>{preview ? 'Apply cut' : 'Preview roster'}</button></div>
+    </form>
+    <h2>Applied cuts</h2><div className="stack">{cuts.data?.length === 0 && <p className="muted">No cuts applied yet.</p>}
+    {cuts.data?.map(c => <article className="panel" key={c.id}><h3>{c.name}</h3><p className="sub">{c.method === 'MANUAL' ? 'Manual selection' : `Top ${c.count} · ${c.sourceIds.map((id, i) => (all.find(item => item.id === id)?.name ?? id) + ' × ' + c.weights[i]).join(' + ')}`}</p>
+      <details><summary>{c.roster.length} candidates for {c.destinations.map(d => d.name).join(', ')}</summary><Roster result={c} /></details></article>)}</div>
+  </section>;
+}
+
+function Roster({ result }: { result: Preview }) {
+  return <div className="panel"><h3>Selected roster</h3><p className="sub">{result.roster.length} candidates for {result.destinations.map(d => d.name).join(', ')}</p>
+    <table><thead><tr><th>No.</th><th>Candidate</th><th>Cut rank</th><th>Cut score</th></tr></thead>
+      <tbody>{result.roster.map(c => <tr key={c.id}><td>{c.number}</td><td>{c.name}</td><td>{c.rank ?? '—'}</td><td>{c.score === null ? '—' : Number(c.score).toFixed(2)}</td></tr>)}</tbody></table></div>;
+}

@@ -22,7 +22,8 @@ export function ReportsPage() {
   const [version, setVersion] = useState(0);
   const bump = useDebouncedCallback(() => setVersion((v) => v + 1), 500);
   useLiveUpdates(event?.id, bump);
-  const view = (VIEWS.find((v) => v.key === params.get('view'))?.key ?? 'category') as View;
+  const views = event?.explicitCuts ? VIEWS.filter(v => v.key !== 'overall') : VIEWS;
+  const view = (views.find((v) => v.key === params.get('view'))?.key ?? 'category') as View;
 
   // Filters live in the URL, so a report can be reloaded or shared as it is.
   const set = (changes: Record<string, string | null>) =>
@@ -50,9 +51,9 @@ export function ReportsPage() {
       </div>
 
       <div className="tabs no-print" role="tablist">
-        {VIEWS.map((v) => (
+        {views.map((v) => (
           <button key={v.key} role="tab" aria-selected={view === v.key} onClick={() => set({ view: v.key })}>
-            {v.label}
+            {event.explicitCuts && v.key === 'round' ? 'Ballot breakdown' : v.label}
           </button>
         ))}
       </div>

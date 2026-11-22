@@ -78,6 +78,8 @@ setupRouter.get('/events/:eventId/rounds', async (req, res) => {
 
 setupRouter.post('/events/:eventId/rounds', async (req, res) => {
   const eventId = id.parse(req.params.eventId);
+  const event = await prisma.event.findUniqueOrThrow({ where: { id: eventId } });
+  if (event.explicitCuts) return res.status(409).json({ error: 'Add an event category directly.' });
   const data = roundBody.parse(req.body);
   const last = await prisma.round.aggregate({ where: { eventId }, _max: { order: true } });
   const round = await prisma.round.create({ data: { ...data, eventId, order: (last._max.order ?? 0) + 1 } });
@@ -93,6 +95,20 @@ setupRouter.patch('/rounds/:id', async (req, res) => {
 setupRouter.delete('/rounds/:id', async (req, res) => {
   await prisma.round.delete({ where: { id: id.parse(req.params.id) } });
   res.status(204).end();
+});
+
+// Native categories have one rubric. Protect it and its finalized scoring rules.
+setupRouter.use('/categories/:id', async (req, res, next) => {
+  if (req.method === 'GET') return next();
+  const category = await prisma.category.findUnique({ where: { id: id.parse(req.params.id) }, include: { round: { include: { event: true } } } });
+  if (!category?.round.event.explicitCuts) return next();
+  if (req.path === '/criteria' && category.round.kind === 'SCORED' && category.round.status === 'PENDING') return next();
+  return res.status(409).json({ error: 'Change criteria only while a scored category is pending.' });
+});
+setupRouter.use('/criteria/:id', async (req, res, next) => {
+  const criterion = await prisma.criterion.findUnique({ where: { id: id.parse(req.params.id) }, include: { category: { include: { round: { include: { event: true } } } } } });
+  if (criterion?.category.round.event.explicitCuts && criterion.category.round.status !== 'PENDING') return res.status(409).json({ error: 'This category has started. Its criteria are fixed.' });
+  next();
 });
 
 // Categories and criteria ------------------------------------------------
@@ -170,6 +186,8 @@ setupRouter.post('/events/:eventId/judges', async (req, res) => {
   const body = z
     .object({ name, password: z.string().min(4, 'Password needs at least 4 characters'), categoryIds: z.array(z.number().int()).default([]) })
     .parse(req.body);
+  const allowed = await prisma.category.count({ where: { id: { in: body.categoryIds }, round: { eventId: id.parse(req.params.eventId), OR: [{ event: { explicitCuts: false }, status: { not: 'CLOSED' } }, { status: 'PENDING' }] } } });
+  if (allowed !== body.categoryIds.length) return res.status(409).json({ error: 'Choose eligible categories in this event.' });
   const judge = await prisma.judge.create({
     data: {
       eventId: id.parse(req.params.eventId),
@@ -196,10 +214,11 @@ setupRouter.patch('/judges/:id', async (req, res) => {
     const before = new Set(current.categories.map((c) => c.categoryId));
     const after = new Set(body.categoryIds);
     const changed = [...new Set([...before, ...after])].filter((cid) => before.has(cid) !== after.has(cid));
-    const touched = await prisma.category.findMany({ where: { id: { in: changed } }, select: { id: true, round: { select: { eventId: true, name: true, status: true } } } });
+    const touched = await prisma.category.findMany({ where: { id: { in: changed } }, select: { id: true, round: { select: { eventId: true, name: true, status: true, event: { select: { explicitCuts: true } } } } } });
     if (touched.length !== changed.length || touched.some((c) => c.round.eventId !== current.eventId)) {
       return res.status(400).json({ error: 'A category is not part of this event' });
     }
+    if (touched.some(c => c.round.event.explicitCuts && c.round.status !== 'PENDING')) return res.status(409).json({ error: 'Assignments are fixed after a category opens.' });
     const closed = touched.find((c) => c.round.status === 'CLOSED');
     if (closed) return res.status(409).json({ error: `${closed.round.name} is closed, so who judged it cannot change` });
   }
@@ -220,6 +239,8 @@ setupRouter.patch('/judges/:id', async (req, res) => {
 });
 
 setupRouter.delete('/judges/:id', async (req, res) => {
+  if (await prisma.judge.count({ where: { id: id.parse(req.params.id), event: { explicitCuts: true }, categories: { some: { category: { round: { status: { not: 'PENDING' } } } } } } }))
+    return res.status(409).json({ error: 'This judge is assigned to a started category.' });
   await prisma.judge.delete({ where: { id: id.parse(req.params.id) } });
   res.status(204).end();
 });

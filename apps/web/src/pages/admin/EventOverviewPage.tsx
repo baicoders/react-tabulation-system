@@ -19,7 +19,7 @@ interface Rung {
   state: RungState;
 }
 
-interface Tabulation {
+export interface Tabulation {
   round: { id: number; name: string; status: string; kind: string; advanceCount: number | null };
   entries: number;
   complete: boolean;

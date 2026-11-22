@@ -1,5 +1,7 @@
 # ACLC Ormoc Tabulation System
 
+This comparison branch lets new events run independent categories and apply explicit advancement cuts. The original staged workflow remains available for retained events. [Option 1 walkthrough and demo](docs/explicit-category-cuts.md)
+
 The tabulation system of ACLC College of Ormoc City for its pageants and contests. Judges score candidates from their own PCs over the campus LAN, and the server computes rankings and reports as soon as scores come in. Hara ng ACLC Ormoc 2026 is the first event run on it.
 
 Nothing is hardcoded to one event. Each event sets its own rounds, cut-offs (Top N), candidate groups, criteria and scoring method. The school's name, seal and colour are set once in **Settings** and appear on every screen and every event's printed reports. The software itself is called Tally, and another school could run it with its own branding.

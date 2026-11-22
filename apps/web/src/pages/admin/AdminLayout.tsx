@@ -77,7 +77,9 @@ export function AdminLayout() {
               <div className="group-label" title={current?.name}>
                 {current?.name ?? 'Loading event…'}
               </div>
-              {EVENT_NAV.map((item) => (
+              {EVENT_NAV.flatMap(item => current?.explicitCuts && item.to === 'rounds'
+                ? [{ ...item, label: 'Categories and criteria', to: 'categories' }, { ...item, label: 'Advancement cuts', to: 'cuts' }]
+                : [item]).map((item) => (
                 <NavLink key={item.label} className="nav-item" to={`/admin/events/${eventId}${item.to ? `/${item.to}` : ''}`} end={item.end}>
                   <Icon name={item.icon} />
                   {item.label}

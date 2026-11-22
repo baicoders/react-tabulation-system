@@ -107,7 +107,7 @@ reportsRouter.get('/events/:eventId/reports/combined-categories', admin, async (
   });
   if (categories.length !== ids.length) return res.status(400).json({ error: 'A selected category is not in this event.' });
   if (categories.some((c) => c.round.kind !== 'SCORED')) return res.status(400).json({ error: 'Votes and scores are different units — no conversion rule exists.' });
-  if (categories.some((c) => c.round.status !== 'CLOSED')) return res.status(409).json({ error: 'Close every selected category’s stage before combining results.' });
+  if (categories.some((c) => c.round.status !== 'CLOSED')) return res.status(409).json({ error: 'Finalize every selected category before combining results.' });
   if (categories.some((c) => c.criteria.length === 0 || c.judges.length === 0)) return res.status(409).json({ error: 'Every selected category needs criteria and assigned judges.' });
   const ordered = ids.map((categoryId) => categories.find((c) => c.id === categoryId)!);
   const scores = await prisma.score.findMany({
@@ -137,7 +137,8 @@ reportsRouter.get('/events/:eventId/reports/combined-categories', admin, async (
 reportsRouter.get('/events/:eventId/reports/overall', admin, async (req, res) => {
   const eventId = id.parse(req.params.eventId);
   const { groupValueId } = groupQuery.parse(req.query);
-  const event = await prisma.event.findUniqueOrThrow({ where: { id: eventId }, select: { id: true, name: true, date: true, venue: true, testingMode: true } });
+  const event = await prisma.event.findUniqueOrThrow({ where: { id: eventId }, select: { id: true, name: true, date: true, venue: true, testingMode: true, explicitCuts: true } });
+  if (event.explicitCuts) return res.status(409).json({ error: 'Use a category ranking or a defined cut. Independent categories have no automatic event-wide placement.' });
   const rounds = await prisma.round.findMany({ where: { eventId }, orderBy: { order: 'asc' }, select: { id: true, name: true, order: true, status: true, kind: true, advanceCount: true } });
   const finalRound = rounds.at(-1) ?? null;
   const candidates = await prisma.candidate.findMany({

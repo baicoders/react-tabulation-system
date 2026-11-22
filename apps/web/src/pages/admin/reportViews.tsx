@@ -1,8 +1,9 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
-import type { EventDetail, Group, Round } from '../../api/types';
+import type { EventDetail, Group } from '../../api/types';
 import { CandidatePhoto } from '../../components/CandidatePhoto';
 import { useBranding } from '../../branding/BrandingContext';
 import { BrandLogo } from '../../components/BrandLogo';
+import { useCategoryRubrics } from '../../hooks/useCategoryRubrics';
 import { useDebounced } from '../../hooks/useDebounced';
 import { useResource } from '../../hooks/useResource';
 import { downloadExcel, type Cell } from '../../lib/exportExcel';
@@ -242,9 +243,8 @@ interface CategoryData {
 export function CategoryReport({ event, params, set, version }: ViewProps) {
   const meta = useSheetMeta(event);
   const [showAll, setShowAll] = useState(false);
-  const rounds = useResource<Round[]>(live(`/events/${event.id}/rounds`, version));
-  const categories = (rounds.data ?? []).filter((r) => r.kind === 'SCORED' && r._count.entries > 0)
-    .flatMap((r) => r.categories.map((c) => ({ ...c, roundName: r.name })));
+  const rubrics = useCategoryRubrics(event, version);
+  const categories = (rubrics.data ?? []).filter(c => c.kind === 'SCORED' && c.entries > 0 && (!event.explicitCuts || c.status !== 'PENDING'));
   const selected = categories.find((c) => String(c.id) === params.get('category')) ?? categories[0] ?? null;
   const group = params.get('group');
   const data = useResource<CategoryData>(selected ? live(`/categories/${selected.id}/report${group ? `?groupValueId=${group}` : ''}`, version) : null);
@@ -252,7 +252,7 @@ export function CategoryReport({ event, params, set, version }: ViewProps) {
   const scope = groupLabel(event.groups, group);
   const title = `${selected?.name ?? 'Category'} ranking${scope ? `, ${scope}` : ''}`;
 
-  if (!rounds.data) return <Loading error={rounds.error} retry={rounds.reload} />;
+  if (!rubrics.data) return <Loading error={rubrics.error} retry={rubrics.reload} />;
   if (!selected) return <div className="empty">No scored category has started yet, so there is nothing to report.</div>;
 
   function excel() {
@@ -268,7 +268,7 @@ export function CategoryReport({ event, params, set, version }: ViewProps) {
       sub={d && `${d.complete && d.round.status === 'CLOSED' ? 'Official results' : 'Provisional results — incomplete or open'}. Total judges: ${d.totalJudges}; ${d.judgesSubmitted} of ${d.judges} assigned judges submitted.${d.rawMayDiffer ? ' Rankings use weighted scores or exclude extremes, so raw points may not explain rank. Show all columns for ranking scores.' : ''}`}
       controls={<>
         <select className="input" value={selected.id} onChange={(e) => set({ category: e.target.value })} aria-label="Category">
-          {categories.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.roundName})</option>)}
+          {categories.map((c) => <option key={c.id} value={c.id}>{c.name}{c.name !== c.roundName && ` (${c.roundName})`}</option>)}
         </select>
         <GroupSelect groups={event.groups} value={group} onChange={(v) => set({ group: v })} />
         <label><input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> Show all columns</label>
@@ -296,9 +296,9 @@ interface CombinedData {
 
 export function CombinedCategoriesReport({ event, version }: ViewProps) {
   const meta = useSheetMeta(event);
-  const rounds = useResource<Round[]>(live(`/events/${event.id}/rounds`, version));
+  const rubrics = useCategoryRubrics(event, version);
   const judges = useResource<{ name: string }[]>(`/events/${event.id}/judges`);
-  const categories = (rounds.data ?? []).filter((r) => r.kind === 'SCORED' && r.status === 'CLOSED').flatMap((r) => r.categories.map((c) => ({ ...c, roundName: r.name })));
+  const categories = (rubrics.data ?? []).filter(c => c.kind === 'SCORED' && c.status === 'CLOSED');
   const [selected, setSelected] = useState<number[]>([]);
   const [weights, setWeights] = useState<Record<number, string>>({});
   const [advanced, setAdvanced] = useState(false);
@@ -318,8 +318,8 @@ export function CombinedCategoriesReport({ event, version }: ViewProps) {
     <ReportHead event={event} title={title} sub="Raw points × multiplier. Categories with more possible points or judges contribute more. Candidates missing a selected category or a score are unranked." onExcel={excel} disabled={!d} />
     <div className="panel no-print">
       <h3 className="section-title">Choose closed categories</h3>
-      {!rounds.data ? <Loading error={rounds.error} retry={rounds.reload} /> : categories.length === 0 ? <p className="muted">No scored categories are closed yet.</p> : categories.map((c) => <div key={c.id} style={{ margin: '8px 0' }}>
-        <label><input type="checkbox" checked={selected.includes(c.id)} onChange={(e) => { setSelected((old) => e.target.checked ? [...old, c.id] : old.filter((id) => id !== c.id)); setRequest(null); }} /> {c.name} <span className="muted">({c.roundName})</span></label>
+      {!rubrics.data ? <Loading error={rubrics.error} retry={rubrics.reload} /> : categories.length === 0 ? <p className="muted">No scored categories are closed yet.</p> : categories.map((c) => <div key={c.id} style={{ margin: '8px 0' }}>
+        <label><input type="checkbox" checked={selected.includes(c.id)} onChange={(e) => { setSelected((old) => e.target.checked ? [...old, c.id] : old.filter((id) => id !== c.id)); setRequest(null); }} /> {c.name} {c.name !== c.roundName && <span className="muted">({c.roundName})</span>}</label>
         {advanced && selected.includes(c.id) && <label> Multiplier <input className="input num" type="number" min="0.0001" max="10000" step="0.0001" style={{ width: 100 }} value={weights[c.id] ?? '1'} onChange={(e) => { setWeights((old) => ({ ...old, [c.id]: e.target.value })); setRequest(null); }} aria-label={`${c.name} multiplier`} /></label>}
       </div>)}
       <button type="button" className="link-btn" onClick={() => setAdvanced((v) => !v)} aria-expanded={advanced}>Advanced weights</button>{' '}
@@ -353,15 +353,15 @@ interface RoundData {
 }
 
 function useRoundChoice(event: EventDetail, params: URLSearchParams) {
-  const withEntries = event.rounds.filter((r) => r._count.entries > 0);
+  const withEntries = event.rounds.filter((r) => r._count.entries > 0 && (!event.explicitCuts || r.status !== 'PENDING'));
   const chosen = params.get('round');
   return withEntries.find((r) => String(r.id) === chosen) ?? withEntries.at(-1) ?? null;
 }
 
 function RoundSelect({ event, value, onChange }: { event: EventDetail; value: number | null; onChange: (id: string) => void }) {
-  const rounds = event.rounds.filter((r) => r._count.entries > 0);
+  const rounds = event.rounds.filter((r) => r._count.entries > 0 && (!event.explicitCuts || r.status !== 'PENDING'));
   return (
-    <select className="input" value={value ?? ''} onChange={(e) => onChange(e.target.value)} aria-label="Round">
+    <select className="input" value={value ?? ''} onChange={(e) => onChange(e.target.value)} aria-label={event.explicitCuts ? "Category" : "Round"}>
       {rounds.map((r) => (
         <option key={r.id} value={r.id}>
           {r.name}
@@ -382,7 +382,7 @@ export function RoundReport({ event, params, set, version }: ViewProps) {
   const isPair = d?.round.kind === 'PAIR_VOTE';
   const title = `${round?.name ?? 'Round'} results${scope ? `, ${scope}` : ''}`;
 
-  if (!round) return <div className="empty">No round has started yet, so there is nothing to report.</div>;
+  if (!round) return <div className="empty">No ballots have started yet.</div>;
 
   function excel() {
     if (!d) return;
@@ -518,7 +518,7 @@ export function CandidateReport({ event, params, set, version }: ViewProps) {
 
   function excel() {
     if (!d) return;
-    const rows: Cell[][] = [['Round', 'Category', 'Criterion', 'Max', ...d.judges.map((j) => j.name), 'Average']];
+    const rows: Cell[][] = [[event.explicitCuts ? 'Category' : 'Round', event.explicitCuts ? 'Ballot detail' : 'Category', 'Criterion', 'Max', ...d.judges.map((j) => j.name), 'Average']];
     for (const r of d.rounds) {
       if (r.pair) {
         rows.push([r.name, 'Pair vote', `Against No. ${r.pair.opponent.number} ${r.pair.opponent.name}`, null, ...d.judges.map((j) => (j.id in r.pair!.votes ? (r.pair!.votes[j.id] ? 'Voted for' : 'Voted against') : null)), null]);
@@ -529,7 +529,7 @@ export function CandidateReport({ event, params, set, version }: ViewProps) {
           const given = pts.filter((p): p is number => p !== null);
           rows.push([r.name, c.name, cr.name, cr.max, ...pts, given.length ? Math.round((given.reduce((a, b) => a + b, 0) / given.length) * 100) / 100 : null]);
         }
-      rows.push([r.name, 'Round result', `Rank ${r.rank ?? '-'}`, null, ...d.judges.map(() => null), r.score]);
+      rows.push([r.name, event.explicitCuts ? 'Category result' : 'Round result', `Rank ${r.rank ?? '-'}`, null, ...d.judges.map(() => null), r.score]);
     }
     downloadExcel(`${event.name} ${title}`, 'Candidate', rows, meta(title, groupNames(d.candidate)));
   }
@@ -557,7 +557,7 @@ export function CandidateReport({ event, params, set, version }: ViewProps) {
         disabled={!d}
       />
       {!chosen ? (
-        <div className="empty no-print">Choose a candidate to see every judge’s points in every round they entered.</div>
+        <div className="empty no-print">Choose a candidate to see their ballots and scores.</div>
       ) : !d ? (
         <Loading error={data.error} retry={data.reload} />
       ) : (
@@ -565,7 +565,7 @@ export function CandidateReport({ event, params, set, version }: ViewProps) {
           {d.rounds.map((r) => (
             <div key={r.id} className="report-block">
               <h3 className="meta candidate-round-heading">
-                Stage: {r.name}
+                {event.explicitCuts ? 'Category' : 'Stage'}: {r.name}
                 <span className="muted" style={{ fontWeight: 400 }}>
                   {' '}
                   {r.status === 'CLOSED' ? `Rank ${r.rank ?? '-'}${r.score !== null && r.kind === 'SCORED' ? `, ${fmt(r.score)}` : ''}` : 'Still open'}
@@ -597,7 +597,7 @@ export function CandidateReport({ event, params, set, version }: ViewProps) {
                       </tr>
                     )}
                     {r.categories.map((c) => <Fragment key={c.id}>
-                      <tr className="report-category-heading"><th colSpan={d.judges.length + 2} scope="colgroup">{c.name}</th></tr>
+                      {!event.explicitCuts && <tr className="report-category-heading"><th colSpan={d.judges.length + 2} scope="colgroup">{c.name}</th></tr>}
                       {c.criteria.map((cr) => {
                         const given = d.judges.map((j) => cr.points[j.id]).filter((p): p is number => p !== undefined);
                         return (
@@ -624,7 +624,7 @@ export function CandidateReport({ event, params, set, version }: ViewProps) {
               </div>
             </div>
           ))}
-          {d.rounds.length === 0 && <div className="empty">This candidate has not entered a round yet.</div>}
+          {d.rounds.length === 0 && <div className="empty">This candidate has no ballots yet.</div>}
         </div>
       )}
     </>
@@ -651,7 +651,7 @@ export function JudgeReport({ event, params, set, version }: ViewProps) {
   const title = d ? `${d.judge.name}, ${d.round.name}` : 'Judge report';
   const timeFmt = useMemo(() => new Intl.DateTimeFormat('en-PH', { hour: 'numeric', minute: '2-digit' }), []);
 
-  if (!round) return <div className="empty">No round has started yet, so there is nothing to report.</div>;
+  if (!round) return <div className="empty">No ballots have started yet.</div>;
 
   function excel() {
     if (!d) return;

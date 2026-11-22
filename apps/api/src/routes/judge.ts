@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { Router, type Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
@@ -25,9 +26,21 @@ function send(res: Response, err: unknown) {
   throw err;
 }
 
+type BallotDb = Prisma.TransactionClient;
+
+// A judge's concurrent browser sessions serialize save/submit. Different judges can write
+// together. Event finalization and cut operations take the corresponding exclusive event lock.
+async function writeBallot<T>(eventId: number, judgeId: number, work: (db: BallotDb) => Promise<T>) {
+  return prisma.$transaction(async db => {
+    const native = await db.$queryRaw<{ id: number }[]>`SELECT id FROM "Event" WHERE id = ${eventId} AND "explicitCuts" FOR SHARE`;
+    if (native.length) await db.$queryRaw`SELECT id FROM "Judge" WHERE id = ${judgeId} FOR UPDATE`;
+    return work(db);
+  }, { timeout: 30000 });
+}
+
 /** The category, checked: assigned to this judge, in an open round of the judge's event. */
-async function categoryForJudge(judgeId: number, eventId: number, categoryId: number) {
-  const category = await prisma.category.findUnique({
+async function categoryForJudge(judgeId: number, eventId: number, categoryId: number, db: BallotDb = prisma) {
+  const category = await db.category.findUnique({
     where: { id: categoryId },
     include: {
       criteria: { orderBy: { order: 'asc' } },
@@ -40,13 +53,13 @@ async function categoryForJudge(judgeId: number, eventId: number, categoryId: nu
   return category;
 }
 
-async function submittedCount(judgeId: number, criterionIds: number[]) {
-  return prisma.score.count({ where: { judgeId, criterionId: { in: criterionIds }, status: 'SUBMITTED' } });
+async function submittedCount(judgeId: number, criterionIds: number[], db: BallotDb = prisma) {
+  return db.score.count({ where: { judgeId, criterionId: { in: criterionIds }, status: 'SUBMITTED' } });
 }
 
 judgeRouter.get('/judge/sheet', async (req, res) => {
   const judgeId = req.user!.id;
-  const event = await prisma.event.findUniqueOrThrow({ where: { id: req.user!.eventId! }, select: { id: true, name: true, testingMode: true } });
+  const event = await prisma.event.findUniqueOrThrow({ where: { id: req.user!.eventId! }, select: { id: true, name: true, testingMode: true, explicitCuts: true } });
   const rounds = await prisma.round.findMany({
     where: { eventId: event.id, status: 'OPEN', kind: 'SCORED' },
     orderBy: { order: 'asc' },
@@ -85,7 +98,7 @@ judgeRouter.get('/judge/sheet', async (req, res) => {
 
   // Pair-vote rounds: every judge in the event picks one winner per pair.
   const pairRounds = await prisma.round.findMany({
-    where: { eventId: event.id, status: 'OPEN', kind: 'PAIR_VOTE' },
+    where: { eventId: event.id, status: 'OPEN', kind: 'PAIR_VOTE', ...(event.explicitCuts ? { categories: { some: { judges: { some: { judgeId } } } } } : {}) },
     orderBy: { order: 'asc' },
     include: {
       _count: { select: { entries: true } },
@@ -112,13 +125,13 @@ judgeRouter.get('/judge/sheet', async (req, res) => {
     return { id: r.id, name: r.name, kind: 'PAIR_VOTE' as const, entries: r._count.entries, pairs, voted, submitted };
   });
 
-  res.json({ event, judge: { id: judgeId, name: req.user!.name }, rounds: result, pairRounds: pairRoundsOut, notScoring });
+  res.json({ event, judge: { id: judgeId, name: req.user!.name }, rounds: result, ...(event.explicitCuts ? { categories: result.flatMap(r => r.categories) } : {}), pairRounds: pairRoundsOut, notScoring });
 });
 
 /** The pair-vote round, checked: open, in the judge's event. */
-async function pairRoundForJudge(eventId: number, roundId: number) {
-  const round = await prisma.round.findUnique({ where: { id: roundId }, include: { event: { select: { testingMode: true } }, pairs: true } });
-  if (!round || round.eventId !== eventId || round.kind !== 'PAIR_VOTE') throw new HttpError(404, 'This round is not a pair vote in your event');
+async function pairRoundForJudge(judgeId: number, eventId: number, roundId: number, db: BallotDb) {
+  const round = await db.round.findUnique({ where: { id: roundId }, include: { event: { select: { testingMode: true, explicitCuts: true } }, categories: { where: { judges: { some: { judgeId } } } }, pairs: true } });
+  if (!round || round.eventId !== eventId || round.kind !== 'PAIR_VOTE' || (round.event.explicitCuts && !round.categories.length)) throw new HttpError(404, 'This round is not a pair vote in your event');
   if (round.status !== 'OPEN') throw new HttpError(409, `${round.name} is not open for voting`);
   return round;
 }
@@ -127,16 +140,19 @@ judgeRouter.put('/judge/votes', async (req, res) => {
   try {
     const judgeId = req.user!.id;
     const body = z.object({ pairId: z.number().int().positive(), winnerId: z.number().int().positive() }).parse(req.body);
-    const pair = await prisma.pair.findUnique({ where: { id: body.pairId } });
-    if (!pair) throw new HttpError(404, 'Pair not found');
-    const round = await pairRoundForJudge(req.user!.eventId!, pair.roundId);
-    if (body.winnerId !== pair.candidateAId && body.winnerId !== pair.candidateBId) throw new HttpError(400, 'Pick one of the two candidates in this pair');
-    const locked = await prisma.pairVote.count({ where: { judgeId, status: 'SUBMITTED', pair: { roundId: round.id } } });
-    if (locked > 0) throw new HttpError(409, 'You already submitted your votes. Ask the tabulator to let you change them.');
-    await prisma.pairVote.upsert({
-      where: { pairId_judgeId: { pairId: pair.id, judgeId } },
-      create: { pairId: pair.id, judgeId, winnerId: body.winnerId, isTest: round.event.testingMode },
-      update: { winnerId: body.winnerId, isTest: round.event.testingMode },
+    const round = await writeBallot(req.user!.eventId!, judgeId, async db => {
+      const pair = await db.pair.findUnique({ where: { id: body.pairId } });
+      if (!pair) throw new HttpError(404, 'Pair not found');
+      const round = await pairRoundForJudge(judgeId, req.user!.eventId!, pair.roundId, db);
+      if (body.winnerId !== pair.candidateAId && body.winnerId !== pair.candidateBId) throw new HttpError(400, 'Pick one of the two candidates in this pair');
+      const locked = await db.pairVote.count({ where: { judgeId, status: 'SUBMITTED', pair: { roundId: round.id } } });
+      if (locked > 0) throw new HttpError(409, 'You already submitted your votes. Ask the tabulator to let you change them.');
+      await db.pairVote.upsert({
+        where: { pairId_judgeId: { pairId: pair.id, judgeId } },
+        create: { pairId: pair.id, judgeId, winnerId: body.winnerId, isTest: round.event.testingMode },
+        update: { winnerId: body.winnerId, isTest: round.event.testingMode },
+      });
+      return round;
     });
     publish(req.user!.eventId!, { type: 'votes', roundId: round.id });
     res.json({ saved: true, savedAt: new Date().toISOString() });
@@ -148,11 +164,14 @@ judgeRouter.put('/judge/votes', async (req, res) => {
 judgeRouter.post('/judge/rounds/:roundId/submit-votes', async (req, res) => {
   try {
     const judgeId = req.user!.id;
-    const round = await pairRoundForJudge(req.user!.eventId!, id.parse(req.params.roundId));
-    const voted = await prisma.pairVote.count({ where: { judgeId, pair: { roundId: round.id } } });
-    if (round.pairs.length === 0) throw new HttpError(409, 'The pairs are not set yet');
-    if (voted < round.pairs.length) throw new HttpError(409, `${round.pairs.length - voted} pairs still need your vote`);
-    await prisma.pairVote.updateMany({ where: { judgeId, pair: { roundId: round.id } }, data: { status: 'SUBMITTED' } });
+    const { round, voted } = await writeBallot(req.user!.eventId!, judgeId, async db => {
+      const round = await pairRoundForJudge(judgeId, req.user!.eventId!, id.parse(req.params.roundId), db);
+      const voted = await db.pairVote.count({ where: { judgeId, pair: { roundId: round.id } } });
+      if (round.pairs.length === 0) throw new HttpError(409, 'The pairs are not set yet');
+      if (voted < round.pairs.length) throw new HttpError(409, `${round.pairs.length - voted} pairs still need your vote`);
+      await db.pairVote.updateMany({ where: { judgeId, pair: { roundId: round.id } }, data: { status: 'SUBMITTED' } });
+      return { round, voted };
+    });
     publish(req.user!.eventId!, { type: 'votes', roundId: round.id });
     res.json({ submitted: voted });
   } catch (err) {
@@ -223,35 +242,31 @@ judgeRouter.put('/judge/scores', async (req, res) => {
   try {
     const judgeId = req.user!.id;
     const body = saveBody.parse(req.body);
-    const category = await categoryForJudge(judgeId, req.user!.eventId!, body.categoryId);
-    const criteria = new Map(category.criteria.map((c) => [c.id, c]));
-    if ((await submittedCount(judgeId, [...criteria.keys()])) > 0) throw new HttpError(409, 'You already submitted this category. Ask the tabulator to unlock it.');
+    const category = await writeBallot(req.user!.eventId!, judgeId, async db => {
+      const category = await categoryForJudge(judgeId, req.user!.eventId!, body.categoryId, db);
+      const criteria = new Map(category.criteria.map((c) => [c.id, c]));
+      if ((await submittedCount(judgeId, [...criteria.keys()], db)) > 0) throw new HttpError(409, 'You already submitted this category. Ask the tabulator to unlock it.');
 
-    const candidateIds = [...new Set(body.scores.map((s) => s.candidateId))];
-    const inRound = await prisma.roundEntry.count({ where: { roundId: category.roundId, candidateId: { in: candidateIds } } });
-    if (inRound !== candidateIds.length) throw new HttpError(400, 'Some candidates are not in this round');
+      const candidateIds = [...new Set(body.scores.map((s) => s.candidateId))];
+      const inRound = await db.roundEntry.count({ where: { roundId: category.roundId, candidateId: { in: candidateIds } } });
+      if (inRound !== candidateIds.length) throw new HttpError(400, 'Some candidates are not in this round');
 
-    for (const s of body.scores) {
-      const cr = criteria.get(s.criterionId);
-      if (!cr) throw new HttpError(400, 'Unknown criterion for this category');
-      if (s.points !== null && (s.points < Number(cr.minPoints) || s.points > Number(cr.maxPoints))) {
-        throw new HttpError(400, `${cr.name} must be between ${Number(cr.minPoints)} and ${Number(cr.maxPoints)}`);
+      for (const s of body.scores) {
+        const cr = criteria.get(s.criterionId);
+        if (!cr) throw new HttpError(400, 'Unknown criterion for this category');
+        if (s.points !== null && (s.points < Number(cr.minPoints) || s.points > Number(cr.maxPoints))) {
+          throw new HttpError(400, `${cr.name} must be between ${Number(cr.minPoints)} and ${Number(cr.maxPoints)}`);
+        }
       }
-    }
 
-    const isTest = category.round.event.testingMode;
-    await prisma.$transaction(
-      body.scores.map((s) => {
-        const key = { judgeId_candidateId_criterionId: { judgeId, candidateId: s.candidateId, criterionId: s.criterionId } };
-        return s.points === null
-          ? prisma.score.deleteMany({ where: { judgeId, candidateId: s.candidateId, criterionId: s.criterionId } })
-          : prisma.score.upsert({
-              where: key,
-              create: { judgeId, candidateId: s.candidateId, criterionId: s.criterionId, points: s.points, isTest },
-              update: { points: s.points, isTest },
-            });
-      }),
-    );
+      const isTest = category.round.event.testingMode;
+      for (const s of body.scores) {
+        const key = { judgeId, candidateId: s.candidateId, criterionId: s.criterionId };
+        if (s.points === null) await db.score.deleteMany({ where: key });
+        else await db.score.upsert({ where: { judgeId_candidateId_criterionId: key }, create: { ...key, points: s.points, isTest }, update: { points: s.points, isTest } });
+      }
+      return category;
+    });
     publish(req.user!.eventId!, { type: 'scores', roundId: category.roundId });
     res.json({ saved: body.scores.length, savedAt: new Date().toISOString() });
   } catch (err) {
@@ -263,13 +278,16 @@ judgeRouter.put('/judge/scores', async (req, res) => {
 judgeRouter.post('/judge/categories/:categoryId/submit', async (req, res) => {
   try {
     const judgeId = req.user!.id;
-    const category = await categoryForJudge(judgeId, req.user!.eventId!, id.parse(req.params.categoryId));
-    const criterionIds = category.criteria.map((c) => c.id);
-    const where = { judgeId, criterionId: { in: criterionIds }, candidate: { roundEntries: { some: { roundId: category.roundId } } } };
-    const scored = await prisma.score.count({ where });
-    const required = criterionIds.length * category.round._count.entries;
-    if (scored < required) throw new HttpError(409, `${required - scored} scores are still missing`);
-    await prisma.score.updateMany({ where, data: { status: 'SUBMITTED' } });
+    const { category, scored } = await writeBallot(req.user!.eventId!, judgeId, async db => {
+      const category = await categoryForJudge(judgeId, req.user!.eventId!, id.parse(req.params.categoryId), db);
+      const criterionIds = category.criteria.map((c) => c.id);
+      const where = { judgeId, criterionId: { in: criterionIds }, candidate: { roundEntries: { some: { roundId: category.roundId } } } };
+      const scored = await db.score.count({ where });
+      const required = criterionIds.length * category.round._count.entries;
+      if (scored < required) throw new HttpError(409, `${required - scored} scores are still missing`);
+      await db.score.updateMany({ where, data: { status: 'SUBMITTED' } });
+      return { category, scored };
+    });
     publish(req.user!.eventId!, { type: 'scores', roundId: category.roundId });
     res.json({ submitted: scored });
   } catch (err) {

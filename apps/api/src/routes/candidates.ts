@@ -92,6 +92,8 @@ candidatesRouter.patch('/candidates/:id', requireRole('admin'), async (req, res)
 });
 
 candidatesRouter.delete('/candidates/:id', requireRole('admin'), async (req, res) => {
+  if (await prisma.candidate.count({ where: { id: id.parse(req.params.id), event: { explicitCuts: true }, roundEntries: { some: {} } } }))
+    return res.status(409).json({ error: 'This candidate is on a recorded category roster.' });
   const deleted = await prisma.candidate.delete({ where: { id: id.parse(req.params.id) } });
   await deleteCandidatePicture(deleted.picturePath);
   res.status(204).end();

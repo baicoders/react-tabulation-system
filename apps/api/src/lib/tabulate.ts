@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from './prisma';
 import { pictureUrls } from './images';
 import { tabulatePairRound, type PairTally } from './tabulate-pairs';
@@ -44,14 +45,14 @@ export function shares<T extends { weight: unknown }>(items: T[]): number[] {
  * A judge's total for a candidate is out of 100: each criterion's points divided by its max, times its share of the
  * category, then the categories the judge scored weighted the same way.
  */
-export async function tabulateRound(roundId: number) {
-  const { kind } = await prisma.round.findUniqueOrThrow({ where: { id: roundId }, select: { kind: true } });
-  if (kind === 'PAIR_VOTE') return tabulatePairRound(roundId);
-  return tabulateScoredRound(roundId);
+export async function tabulateRound(roundId: number, db: Prisma.TransactionClient = prisma) {
+  const { kind } = await db.round.findUniqueOrThrow({ where: { id: roundId }, select: { kind: true } });
+  if (kind === 'PAIR_VOTE') return tabulatePairRound(roundId, db);
+  return tabulateScoredRound(roundId, db);
 }
 
-async function tabulateScoredRound(roundId: number) {
-  const round = await prisma.round.findUniqueOrThrow({
+async function tabulateScoredRound(roundId: number, db: Prisma.TransactionClient = prisma) {
+  const round = await db.round.findUniqueOrThrow({
     where: { id: roundId },
     include: {
       event: { select: { id: true, testingMode: true } },
@@ -64,12 +65,12 @@ async function tabulateScoredRound(roundId: number) {
   const criteria = round.categories.flatMap((c) => c.criteria);
   const testFilter = round.event.testingMode ? {} : { isTest: false };
 
-  const scores = await prisma.score.findMany({
+  const scores = await db.score.findMany({
     where: { criterionId: { in: criteria.map((c) => c.id) }, candidateId: { in: entryIds }, ...testFilter },
     select: { judgeId: true, candidateId: true, criterionId: true, points: true, status: true },
   });
 
-  const judges = await prisma.judge.findMany({
+  const judges = await db.judge.findMany({
     where: { eventId: round.eventId },
     orderBy: { name: 'asc' },
     select: { id: true, name: true, categories: { select: { categoryId: true } } },
@@ -122,7 +123,7 @@ async function tabulateScoredRound(roundId: number) {
   let results: CandidateScore[] = categoryCombined;
 
   if (round.carryOverWeight !== null) {
-    const previous = await prisma.round.findFirst({
+    const previous = await db.round.findFirst({
       where: { eventId: round.eventId, order: { lt: round.order }, status: 'CLOSED', kind: 'SCORED' },
       orderBy: { order: 'desc' },
       include: { entries: { where: { candidateId: { in: entryIds } }, select: { candidateId: true, score: true } } },
