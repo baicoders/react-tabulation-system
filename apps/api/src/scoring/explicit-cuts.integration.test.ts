@@ -38,11 +38,15 @@ test('categories run independently and a named cut atomically feeds multiple lat
     assert.equal((await blockers())[opening.id], 'CRITERIA');
     const jt = signToken({ id: judge.id, role: 'judge', name: judge.name, eventId: event.id });
     const cut = { name: 'Top two', sourceIds: [opening.id, costume.id], targetIds: [gown.id, debate.id], count: 2, method: 'RANKED' };
+    const sourceStandings = (sourceIds: number[]) => root + '/cuts/source-standings?sourceIds=' + sourceIds.join(',');
     for (const c of [opening, costume]) {
       c.criterion = await call(`/categories/${c.id}/criteria`, 'POST', { name: 'Overall', minPoints: 0, maxPoints: 10 }, admin, 201);
       await call(`/categories/${c.id}/open`, 'POST');
     }
     assert.equal((await call('/judge/sheet', 'GET', undefined, jt)).categories.length, 2);
+    await call(sourceStandings([opening.id]), 'GET', undefined, jt, 403);
+    await call(sourceStandings([opening.id]), 'GET', undefined, admin, 409);
+    await call(sourceStandings([opening.id, opening.id]), 'GET', undefined, admin, 400);
     await call(`/rounds/${opening.id}/close`, 'POST', {}, admin, 404);
     await call(`/categories/${gown.id}/open`, 'POST', {}, admin, 409);
     await call(`/categories/${opening.id}/criteria`, 'POST', { name: 'Unexpected', minPoints: 0, maxPoints: 10 }, admin, 409);
@@ -101,6 +105,16 @@ test('categories run independently and a named cut atomically feeds multiple lat
     await call(root + `/cuts/${pairResult.id}/void`, 'POST', { reason: 'Rehearsal correction' });
     assert.equal(await prisma.roundEntry.count({ where: { roundId: later.id } }), 0);
     const manualCut = { name: 'Concurrent manual selection', method: 'MANUAL', sourceIds: [debate.id], candidateIds: [ids[0]], targetIds: [later.id] };
+    const context = await call(sourceStandings([opening.id, debate.id]));
+    assert.equal(context[0].kind, 'SCORED');
+    assert.deepEqual(context[0].results.find((row: { candidateId: number }) => row.candidateId === ids[2]), {
+      candidateId: ids[2], rank: 3, score: '80',
+    });
+    assert.equal(context[1].kind, 'PAIR_VOTE');
+    assert.deepEqual(context[1].results.find((row: { candidateId: number }) => row.candidateId === pairs[0].b.id), {
+      candidateId: pairs[0].b.id, won: false, votesFor: 0, votesAgainst: 2,
+    });
+    await call('/events/2147483647/cuts/source-standings?sourceIds=' + opening.id, 'GET', undefined, admin, 409);
     const manualPreview = await call(root + '/cuts/preview', 'POST', manualCut);
     const twoRequests = { ...manualCut, fingerprint: manualPreview.fingerprint };
     const submissions = await Promise.all([0, 1].map(() => fetch(`http://127.0.0.1:${address.port}/api${root}/cuts`, {

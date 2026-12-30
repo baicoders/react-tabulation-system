@@ -225,6 +225,34 @@ eventCategories.get('/events/:eventId/cut-candidates', admin, async (req, res) =
   res.json(await prisma.candidate.findMany({ where: { eventId: id.parse(req.params.eventId) }, select: { id: true, name: true, number: true }, orderBy: { number: 'asc' } }));
 });
 
+eventCategories.get('/events/:eventId/cuts/source-standings', admin, async (req, res) => {
+  const eventId = id.parse(req.params.eventId);
+  const sourceIds = ids.parse(z.string().parse(req.query.sourceIds).split(',').map(value => id.parse(value)));
+  const standings = await prisma.$transaction(async tx => {
+    const sources = await tx.round.findMany({
+      where: { eventId, id: { in: sourceIds }, status: 'CLOSED' },
+      orderBy: { order: 'asc' },
+      select: { id: true, name: true, kind: true, entries: { select: { candidateId: true, score: true, rank: true } } },
+    });
+    if (sources.length !== sourceIds.length)
+      throw new CategoryActionError('Choose finalized source categories from this event.');
+
+    return Promise.all(sources.map(async ({ entries, ...source }) => {
+      if (source.kind === 'SCORED') {
+        return { ...source, kind: 'SCORED' as const, results: entries.map(entry => ({
+          ...entry, score: entry.score?.toString() ?? null,
+        })) };
+      }
+      const { pairs } = await tabulateRound(source.id, tx);
+      return { ...source, kind: 'PAIR_VOTE' as const, results: pairs.flatMap(pair => [
+        { candidateId: pair.a.id, won: pair.winnerId === pair.a.id, votesFor: pair.votesA, votesAgainst: pair.votesB },
+        { candidateId: pair.b.id, won: pair.winnerId === pair.b.id, votesFor: pair.votesB, votesAgainst: pair.votesA },
+      ]) };
+    }));
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  res.json(standings);
+});
+
 async function editableCut(tx: Tx, eventId: number, cutId: number) {
   const cut = await tx.advancementCut.findFirst({
     where: { id: cutId, eventId, voidedAt: null },
