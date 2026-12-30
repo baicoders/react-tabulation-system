@@ -37,7 +37,7 @@ export function BrandingProvider({ children }: { children: ReactNode }) {
     const page = path === '/login' ? 'Log in' : path === '/judge' ? 'Judge' : path === '/admin/events' || path === '/admin' ? 'Events' : path === '/admin/settings' ? 'Settings' :
       /\/admin\/events\/\d+$/.test(path) ? 'Overview' :
       ({ candidates: 'Candidates', groups: 'Groups', rounds: 'Rounds and criteria', judges: 'Judges', details: 'Event details', reports: 'Reports' } as Record<string, string>)[path.split('/').at(-1) ?? ''];
-    const views: Record<string, string> = { category: 'By Category', overall: 'Overall Ranking', round: 'By Round', candidate: 'By Candidate', judge: 'By Judge', combined: 'Combined Categories' };
+    const views: Record<string, string> = { category: 'By Category', round: 'Ballot Breakdown', candidate: 'By Candidate', judge: 'By Judge', combined: 'Combined Categories' };
     const view = new URLSearchParams(location.search).get('view') ?? 'category';
     document.title = [branding.appName, page === 'Reports' ? `${page} - ${views[view] ?? views.category}` : page].filter(Boolean).join(' | ');
   }, [branding.appName, location.pathname, location.search]);

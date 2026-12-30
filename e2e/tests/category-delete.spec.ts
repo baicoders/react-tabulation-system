@@ -14,7 +14,7 @@ test('delete a category with confirmation, show errors, and keep other categorie
     if (path === '/api/branding') return json({ appName: 'Tally', organization: null, logoUrl: null, brandColor: null, liveEvent: null });
     if (path === '/api/events') return json([event()]);
     if (path === '/api/events/4') return json(event());
-    if (path === '/api/events/4/rounds') return json([round()]);
+    if (path === '/api/events/4/categories') return json(categories.map(c => ({ ...c, eventId: 4, status: 'PENDING', kind: 'SCORED', rosterMode: 'ALL', candidateIds: [], judgeIds: [], entries: 0, fieldCut: null })));
     if (path === '/api/categories/10' && route.request().method() === 'DELETE') {
       deleteCalls++;
       if (failDelete) return json({ error: 'Category has scores.' }, 409);
@@ -23,8 +23,8 @@ test('delete a category with confirmation, show errors, and keep other categorie
     }
     return route.abort();
   });
-  await page.goto('/admin/events/4/rounds');
-  const button = page.getByRole('button', { name: 'Delete category Production' });
+  await page.goto('/admin/events/4/categories');
+  const button = page.getByRole('button', { name: 'Remove category Production' });
   await expect(button).toBeVisible();
   page.once('dialog', (dialog) => dialog.dismiss());
   await button.click();

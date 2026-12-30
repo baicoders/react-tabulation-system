@@ -107,7 +107,7 @@ reportsRouter.get('/events/:eventId/reports/combined-categories', admin, async (
   });
   if (categories.length !== ids.length) return res.status(400).json({ error: 'A selected category is not in this event.' });
   if (categories.some((c) => c.round.kind !== 'SCORED')) return res.status(400).json({ error: 'Votes and scores are different units — no conversion rule exists.' });
-  if (categories.some((c) => c.round.status !== 'CLOSED')) return res.status(409).json({ error: 'Close every selected category’s stage before combining results.' });
+  if (categories.some((c) => c.round.status !== 'CLOSED')) return res.status(409).json({ error: 'Finalize every selected category before combining results.' });
   if (categories.some((c) => c.criteria.length === 0 || c.judges.length === 0)) return res.status(409).json({ error: 'Every selected category needs criteria and assigned judges.' });
   const ordered = ids.map((categoryId) => categories.find((c) => c.id === categoryId)!);
   const scores = await prisma.score.findMany({
@@ -130,65 +130,11 @@ reportsRouter.get('/events/:eventId/reports/combined-categories', admin, async (
   const ranked = rows.filter((r) => r.total !== null).sort((a, b) => b.total!.comparedTo(a.total!) || a.candidate.number - b.candidate.number);
   const rankById = new Map<number, number>();
   ranked.forEach((r, i) => rankById.set(r.candidate.id, i > 0 && r.total!.equals(ranked[i - 1].total!) ? rankById.get(ranked[i - 1].candidate.id)! : i + 1));
-  res.json({ categories: ordered.map((c, i) => ({ id: c.id, name: c.name, roundName: c.round.name, weight: weights[i] })), rows: [...ranked, ...rows.filter((r) => r.total === null).sort((a, b) => a.candidate.number - b.candidate.number)].map((r) => ({ candidate: r.candidate, values: r.values.map((v) => v === null ? null : Number(v)), total: r.total === null ? null : Number(r.total), percentage: r.total === null || maximum.isZero() ? null : Number(r.total.dividedBy(maximum).times(100)), rank: rankById.get(r.candidate.id) ?? null })) });
-});
-
-// Overall placing: how far each candidate got, then their rank in that round. The final round's top places get titles.
-reportsRouter.get('/events/:eventId/reports/overall', admin, async (req, res) => {
-  const eventId = id.parse(req.params.eventId);
-  const { groupValueId } = groupQuery.parse(req.query);
-  const event = await prisma.event.findUniqueOrThrow({ where: { id: eventId }, select: { id: true, name: true, date: true, venue: true, testingMode: true } });
-  const rounds = await prisma.round.findMany({ where: { eventId }, orderBy: { order: 'asc' }, select: { id: true, name: true, order: true, status: true, kind: true, advanceCount: true } });
-  const finalRound = rounds.at(-1) ?? null;
-  const candidates = await prisma.candidate.findMany({
-    where: { eventId, ...(groupValueId ? { groupValues: { some: { groupValueId } } } : {}) },
-    select: { ...candidateSelect, roundEntries: { select: { roundId: true, rank: true, score: true, advanced: true } } },
-  });
-
-  const order = new Map(rounds.map((r) => [r.id, r]));
-  const rows = candidates
-    .map((c) => {
-      // The furthest round the candidate entered, and their result there (null while that round is still open).
-      const entered = c.roundEntries.map((e) => ({ ...e, round: order.get(e.roundId)! })).sort((a, b) => b.round.order - a.round.order);
-      const furthest = entered[0];
-      // While the furthest round is open, the last closed round orders its candidates (shown as provisional).
-      const lastClosed = entered.find((e) => e.round.status === 'CLOSED');
-      return {
-        candidate: candidateDto(c),
-        reached: furthest ? { id: furthest.round.id, name: furthest.round.name, order: furthest.round.order, kind: furthest.round.kind, closed: furthest.round.status === 'CLOSED' } : null,
-        roundRank: furthest?.rank ?? null,
-        score: furthest?.score === null || furthest?.score === undefined ? null : Number(furthest.score),
-        lastClosedRank: lastClosed?.rank ?? null,
-      };
-    })
-    .sort(
-      (a, b) =>
-        (b.reached?.order ?? 0) - (a.reached?.order ?? 0) ||
-        (a.roundRank ?? Number.MAX_SAFE_INTEGER) - (b.roundRank ?? Number.MAX_SAFE_INTEGER) ||
-        (a.lastClosedRank ?? Number.MAX_SAFE_INTEGER) - (b.lastClosedRank ?? Number.MAX_SAFE_INTEGER) ||
-        a.candidate.number - b.candidate.number,
-    );
-
-  // Pair outcomes do not establish places across different pairs.
-  const rankedRows = rows.filter((row) => row.reached?.kind !== 'PAIR_VOTE' && (row.roundRank !== null || row.lastClosedRank !== null));
-  const pos = positions(
-    rankedRows,
-    (a, b) => a.reached?.order === b.reached?.order && a.roundRank === b.roundRank && (a.roundRank !== null || (a.lastClosedRank !== null && a.lastClosedRank === b.lastClosedRank)),
-  );
-  const positionsByCandidate = new Map(rankedRows.map((row, index) => [row.candidate.id, pos[index]]));
-  const finalClosed = finalRound?.status === 'CLOSED';
-  res.json({
-    event,
-    finalRound: finalRound ? { id: finalRound.id, name: finalRound.name, closed: finalClosed } : null,
-    rows: rows.map((r) => {
-      const position = positionsByCandidate.get(r.candidate.id) ?? null;
-      return { ...r, position, title: finalClosed && position !== null && position <= 4 ? rankTitle(position) : null };
-    }),
-  });
+  res.json({ groupValueId: query.groupValueId ?? null, categories: ordered.map((c, i) => ({ id: c.id, name: c.name, roundName: c.round.name, weight: weights[i] })), rows: [...ranked, ...rows.filter((r) => r.total === null).sort((a, b) => a.candidate.number - b.candidate.number)].map((r) => ({ candidate: r.candidate, values: r.values.map((v) => v === null ? null : Number(v)), total: r.total === null ? null : Number(r.total), percentage: r.total === null || maximum.isZero() ? null : Number(r.total.dividedBy(maximum).times(100)), rank: rankById.get(r.candidate.id) ?? null })) });
 });
 
 // One round: each candidate's score per category (average of the judges, out of 100), the round score and rank.
-reportsRouter.get('/rounds/:id/report', admin, async (req, res) => {
+reportsRouter.get('/categories/:id/ballots', admin, async (req, res) => {
   const roundId = id.parse(req.params.id);
   const { groupValueId } = groupQuery.parse(req.query);
   const round = await prisma.round.findUniqueOrThrow({
@@ -320,7 +266,7 @@ reportsRouter.get('/candidates/:id/report', admin, async (req, res) => {
 });
 
 // One judge in one round: every score they gave, as a check sheet the judge can sign.
-reportsRouter.get('/rounds/:id/judges/:judgeId/report', admin, async (req, res) => {
+reportsRouter.get('/categories/:id/judges/:judgeId/report', admin, async (req, res) => {
   const roundId = id.parse(req.params.id);
   const judgeId = id.parse(req.params.judgeId);
   const round = await prisma.round.findUniqueOrThrow({

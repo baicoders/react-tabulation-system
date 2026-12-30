@@ -87,3 +87,52 @@ export interface Branding {
   brandColor: string | null;
   liveEvent: { name: string; date: string | null; venue: string | null } | null;
 }
+
+export interface EventCategory {
+  id: number;
+  name: string;
+  eventId: number;
+  order: number;
+  kind: RoundKind;
+  status: RoundStatus;
+  criteria: Criterion[];
+  judgeIds: number[];
+  entries: number;
+  rosterMode: 'ALL' | 'SELECTED' | 'CUT';
+  candidateIds: number[];
+  openBlocker: 'CUT' | 'JUDGES' | 'CRITERIA' | 'WEIGHTS' | 'EMPTY' | 'ODD' | null;
+  fieldCut: { id: number; name: string } | null;
+  dropExtremes: boolean;
+}
+
+export interface Tabulation {
+  entries: number;
+  complete: boolean;
+  manualAdvancement?: boolean;
+  configurationErrors?: string[];
+  judges: { id: number; name: string; required: number; scored: number; done: boolean }[];
+  standings: { candidateId: number; number: number; name: string; thumbUrl: string | null; score: number; rank: number | null }[];
+  direction: 'asc' | 'desc';
+  pairs: PairTally[];
+  pairTies: number[];
+  unpaired: number;
+}
+
+interface PairSide {
+  id: number;
+  number: number;
+  name: string;
+  thumbUrl: string | null;
+}
+
+interface PairTally {
+  id: number;
+  a: PairSide;
+  b: PairSide;
+  castA: number;
+  castB: number;
+  votesA: number;
+  votesB: number;
+  winnerId: number | null;
+  tied: boolean;
+}

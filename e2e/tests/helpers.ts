@@ -4,7 +4,7 @@ import path from 'node:path';
 import { expect, type Browser, type Page } from '@playwright/test';
 
 export const BASE = process.env.BASE_URL ?? 'http://localhost:8090';
-export const SHOTS = path.resolve(__dirname, '../../docs/screenshots');
+export const SHOTS = process.env.SCREENSHOT_DIR ?? path.resolve(__dirname, '../../docs/screenshots');
 mkdirSync(SHOTS, { recursive: true });
 
 /** ADMIN_PASSWORD from the environment, else from the repo's .env. */
@@ -115,13 +115,10 @@ export async function judgeVotesOpenRound(judge: Api) {
     const winner = Math.random() < 0.5 ? pair.a.id : pair.b.id;
     expect((await judge.call('/judge/votes', 'PUT', { pairId: pair.id, winnerId: winner })).status).toBe(200);
   }
-  expect((await judge.call(`/judge/rounds/${round.id}/submit-votes`, 'POST')).status).toBe(200);
+  expect((await judge.call(`/judge/categories/${round.id}/submit-votes`, 'POST')).status).toBe(200);
 }
 
-/** Closes a round, taking tied candidates along when the cut-off is tied. */
-export async function closeRound(admin: Api, roundId: number) {
-  let r = await admin.call(`/rounds/${roundId}/close`, 'POST', {});
-  if (r.status === 409 && r.data.tie) r = await admin.call(`/rounds/${roundId}/close`, 'POST', { includeTies: true });
-  expect(r.status, JSON.stringify(r.data)).toBe(200);
-  return r.data;
+export async function closeRound(admin: Api, categoryId: number) {
+  const response = await admin.call(`/categories/${categoryId}/close`, 'POST', {});
+  expect(response.status, JSON.stringify(response.data)).toBe(200);
 }

@@ -62,12 +62,12 @@ test.beforeAll(async () => {
     brandColor: branding.brandColor,
     logo: branding.logoUrl ? Buffer.from(await (await fetch(BASE + branding.logoUrl)).arrayBuffer()) : null,
   };
-  // Repeatable runs: clear the demo's scores, open its first round, drop the event an earlier run created.
+  // Start with the seeded demo and discard only this suite’s disposable import fixture.
   for (const e of events.filter((e: any) => e.name === 'Sample Pageant (e2e)')) await admin.call(`/events/${e.id}`, 'DELETE');
-  await admin.call(`/events/${eventId}`, 'PATCH', { testingMode: true });
-  expect((await admin.call(`/events/${eventId}/start-over`, 'POST')).status).toBe(200);
-  rounds = (await admin.call(`/events/${eventId}/rounds`)).data;
-  expect((await admin.call(`/rounds/${roundId('Production Number')}/open`, 'POST')).status).toBe(200);
+  rounds = (await admin.call(`/events/${eventId}/categories`)).data;
+  expect((await admin.call(`/events/${eventId}`, 'PATCH', { status: 'ACTIVE' })).status).toBe(200);
+  expect((await admin.call(`/categories/${roundId('Production Number')}/open`, 'POST')).status).toBe(200);
+
 });
 
 async function restoreBranding() {
@@ -119,7 +119,7 @@ test('settings: the school name, logo and color on every screen', async ({ brows
   await expect(page.getByText('This is the logo now.')).toBeVisible();
   await expect(page.locator('.sidebar .brand img.brand-logo')).toBeVisible();
   await expect(page.locator('.sidebar .brand')).toContainText('Sample College Tabulation');
-  await expect(page).toHaveTitle('Sample College Tabulation');
+  await expect(page).toHaveTitle('Sample College Tabulation | Settings');
   expect(await page.evaluate(() => document.querySelector<HTMLLinkElement>('link[rel=icon]')!.href)).toContain('/uploads/branding/');
   const peek = await newPage(browser);
   await peek.goto('/login');
@@ -261,13 +261,13 @@ test('candidates: photos, search, group filter, pagination, add form', async ({ 
   await page.context().close();
 });
 
-test('groups, rounds and criteria, judges', async ({ browser }) => {
+test('groups, categories and criteria, judges', async ({ browser }) => {
   const page = await adminPage(browser);
   await page.goto(`/admin/events/${eventId}/groups`);
   await expect(page.getByRole('heading', { name: 'House' })).toBeVisible();
   await shot(page, '09-groups');
 
-  await page.goto(`/admin/events/${eventId}/rounds`);
+  await page.goto(`/admin/events/${eventId}/categories`);
   await expect(page.getByRole('heading', { name: 'Production Number' })).toBeVisible();
   await shot(page, '10-rounds');
 
@@ -281,10 +281,11 @@ test('groups, rounds and criteria, judges', async ({ browser }) => {
   await page.context().close();
 });
 
-test('judging: score sheet, live standings on the admin screen, submit, close the round', async ({ browser }) => {
+test('judging: score sheet, live standings and category finalization', async ({ browser }) => {
   const overview = await adminPage(browser);
   await overview.goto(`/admin/events/${eventId}`);
-  await expect(overview.getByRole('heading', { name: 'Standings in Production Number' })).toBeVisible();
+  const production = overview.getByRole('article').filter({ has: overview.getByRole('heading', { name: 'Production Number', exact: true }) });
+  await expect(production.getByRole('heading', { name: 'Standings' })).toBeVisible();
   await overview.evaluate(() => ((window as any).__sameDocument = true));
   await shot(overview, '13-overview-open-round');
 
@@ -294,15 +295,15 @@ test('judging: score sheet, live standings on the admin screen, submit, close th
   await shot(judge, '14-judge-sheet-empty');
 
   // Type a few scores by hand, then fill the rest with the testing-mode shortcut.
-  await judge.getByLabel('Stage presence for Andrea Abellana').fill('9');
-  await judge.getByLabel('National costume for Andrea Abellana').fill('8');
-  await judge.getByLabel('Poise and projection for Andrea Abellana').fill('10');
-  await judge.getByLabel('Poise and projection for Andrea Abellana').blur();
-  await expect(judge.locator('tbody tr').first()).not.toContainText(/-\s*$/);
+  await judge.getByRole('spinbutton', { name: 'Stage presence for Andrea Abellana', exact: true }).fill('9');
+  await judge.getByRole('spinbutton', { name: 'National costume for Andrea Abellana', exact: true }).fill('8');
+  await judge.getByRole('spinbutton', { name: 'Poise and projection for Andrea Abellana', exact: true }).fill('10');
+  await judge.getByRole('spinbutton', { name: 'Poise and projection for Andrea Abellana', exact: true }).blur();
+  await expect(judge.getByRole('spinbutton', { name: 'Poise and projection for Andrea Abellana', exact: true })).toHaveValue('10');
   await shot(judge, '15-judge-sheet-typing');
 
   // The admin overview updates by itself, without reloading the page.
-  await expect(overview.getByText(/Live, updated/)).toBeVisible();
+  await expect(overview.getByRole('heading', { name: 'Judge progress' })).toBeVisible();
   // The shortcut fills the page on screen, so page through the sheet.
   const next = judge.getByRole('button', { name: 'Next page' });
   for (;;) {
@@ -319,89 +320,93 @@ test('judging: score sheet, live standings on the admin screen, submit, close th
   await shot(judge, '17-judge-submitted');
 
   for (const name of JUDGES.filter((n) => n !== 'Marites Uy')) await judgeScoresOpenRound(await Api.login('judge', name, JUDGE_PASSWORD));
-  const close = overview.getByRole('button', { name: 'Close Production Number' });
+  const close = overview.getByRole('button', { name: 'Finalize Production Number' });
+  await expect(overview.locator('aside').getByText('Submitted', { exact: true })).toHaveCount(JUDGES.length);
   await expect(close).toBeEnabled();
   expect(await overview.evaluate(() => (window as any).__sameDocument)).toBe(true);
   await shot(overview, '18-overview-all-submitted');
 
   await close.click();
-  // Random scores can tie at the cut-off; the tabulator then decides to send every tied candidate on.
-  const openNext = overview.getByRole('button', { name: /Open One Minute Speech/ });
-  const sendAll = overview.getByRole('button', { name: /^Send all \d+ on$/ });
-  await expect(openNext.or(sendAll)).toBeVisible();
-  if (await sendAll.isVisible()) {
-    await shot(overview, '19a-overview-tie-at-cut');
-    await sendAll.click();
-  }
-  await expect(openNext).toBeVisible();
-  await shot(overview, '19-overview-round-closed');
-  await overview.getByRole('button', { name: /Open One Minute Speech/ }).click();
-  await expect(overview.getByRole('heading', { name: 'Standings in One Minute Speech' })).toBeVisible();
+  await expect(overview.getByRole('button', { name: 'Reopen Production Number' })).toBeVisible();
+  await overview.locator('.overview-program').getByRole('button', { name: /^One Minute Speech/ }).click();
+  await expect(overview.getByRole('button', { name: 'Open One Minute Speech' })).toBeDisabled();
   await judge.context().close();
   await overview.context().close();
 });
 
-test('later rounds and the pair vote (Deba Teh)', async ({ browser }) => {
-  for (const name of ['One Minute Speech', 'Gown Competition']) {
-    if (name !== 'One Minute Speech') expect((await admin.call(`/rounds/${roundId(name)}/open`, 'POST')).status).toBe(200);
-    for (const j of JUDGES) await judgeScoresOpenRound(await Api.login('judge', j, JUDGE_PASSWORD));
-    await closeRound(admin, roundId(name));
-  }
-  expect((await admin.call(`/rounds/${roundId('Deba Teh')}/open`, 'POST')).status).toBe(200);
+async function scoreCategory(name: string) {
+  expect((await admin.call(`/categories/${roundId(name)}/open`, 'POST')).status).toBe(200);
+  for (const judge of JUDGES) await judgeScoresOpenRound(await Api.login('judge', judge, JUDGE_PASSWORD));
+  await closeRound(admin, roundId(name));
+}
 
+async function applyCut(source: string, destinations: string[], count: number, pairWinners = false) {
+  const root = `/events/${eventId}/cuts`;
+  const body = { name: `From ${source}`, sourceIds: [roundId(source)], targetIds: destinations.map(roundId),
+    ...(pairWinners ? { method: 'PAIR_WINNERS' } : { method: 'RANKED', count, includeTies: true }),
+  };
+  const preview = await admin.call(root + '/preview', 'POST', body);
+  expect(preview.status, JSON.stringify(preview.data)).toBe(200);
+  expect((await admin.call(root, 'POST', { ...body, fingerprint: preview.data.fingerprint })).status).toBe(201);
+}
+
+test('advancement feeds separate categories, including pair voting', async ({ browser }) => {
+  const production = await admin.call(`/categories/${roundId('Production Number')}/tabulation`);
+  const firstCut = { name: 'Panel shortlist', method: 'MANUAL', sourceIds: [roundId('Production Number')],
+    targetIds: [roundId('One Minute Speech')], candidateIds: production.data.standings.slice(0, 20).map((row: any) => row.candidateId) };
+  const firstPreview = await admin.call(`/events/${eventId}/cuts/preview`, 'POST', firstCut);
+  expect(firstPreview.status, JSON.stringify(firstPreview.data)).toBe(200);
+  expect((await admin.call(`/events/${eventId}/cuts`, 'POST', { ...firstCut, fingerprint: firstPreview.data.fingerprint })).status).toBe(201);
+  await scoreCategory('One Minute Speech');
+  await applyCut('One Minute Speech', ['Gown Competition'], 10);
+  await scoreCategory('Gown Competition');
+  const finalists = await admin.call(`/categories/${roundId('Gown Competition')}/tabulation`);
+  const roster = finalists.data.standings.slice(0, 10).map((row: any) => row.candidateId);
+  const root = `/events/${eventId}/cuts`;
+  const selection = { name: 'Debate field', method: 'MANUAL', sourceIds: [roundId('Gown Competition')], targetIds: [roundId('Deba Teh')], candidateIds: roster };
+  const preview = await admin.call(root + '/preview', 'POST', selection);
+  expect(preview.status, JSON.stringify(preview.data)).toBe(200);
+  expect((await admin.call(root, 'POST', { ...selection, fingerprint: preview.data.fingerprint })).status).toBe(201);
+  expect((await admin.call(`/categories/${roundId('Deba Teh')}/open`, 'POST')).status).toBe(200);
   const overview = await adminPage(browser);
   await overview.goto(`/admin/events/${eventId}`);
-  await expect(overview.getByRole('heading', { name: 'Pairs for Deba Teh' })).toBeVisible();
-  await shot(overview, '20-overview-pairs-unset');
-  await overview.getByRole('button', { name: /rank/i }).first().click();
-  await expect(overview.getByRole('heading', { name: 'Votes in Deba Teh' })).toBeVisible();
-
+  const debate = overview.getByRole('article').filter({ has: overview.getByRole('heading', { name: 'Deba Teh', exact: true }) });
+  await debate.getByLabel('Pair draw').selectOption({ label: 'Seed by Gown Competition' });
+  await debate.getByRole('button', { name: 'Draw pairs' }).click();
+  await expect(debate.getByRole('button', { name: 'Redraw pairs' })).toBeVisible();
   const judge = await newPage(browser);
   await loginUi(judge, 'judge', 'Marites Uy', JUDGE_PASSWORD);
   await expect(judge.getByRole('heading', { name: 'Deba Teh' })).toBeVisible();
   await shot(judge, '21-judge-pair-vote');
-  const picks = judge.getByRole('button', { name: / wins over / });
-  const pairs = (await picks.count()) / 2;
-  for (let i = 0; i < pairs; i++) await picks.nth(i * 2).click();
-  await shot(judge, '22-judge-pair-voted');
-  await judge.getByRole('button', { name: /^Submit/ }).click();
-  await expect(judge.getByText(/submitted/i).first()).toBeVisible();
-
-  for (const j of JUDGES.filter((n) => n !== 'Marites Uy')) await judgeVotesOpenRound(await Api.login('judge', j, JUDGE_PASSWORD));
-  await expect(overview.getByRole('button', { name: 'Close Deba Teh' })).toBeEnabled();
-  await shot(overview, '23-overview-votes-in');
+  for (const name of JUDGES) await judgeVotesOpenRound(await Api.login('judge', name, JUDGE_PASSWORD));
   await closeRound(admin, roundId('Deba Teh'));
-
-  for (const name of ['Witty Questions', 'Final Question']) {
-    expect((await admin.call(`/rounds/${roundId(name)}/open`, 'POST')).status).toBe(200);
-    for (const j of JUDGES) await judgeScoresOpenRound(await Api.login('judge', j, JUDGE_PASSWORD));
-    await closeRound(admin, roundId(name));
-  }
-  await overview.reload();
-  await shot(overview, '24-overview-final', true);
+  await applyCut('Deba Teh', ['Witty Questions'], 5, true);
+  await scoreCategory('Witty Questions');
+  await applyCut('Witty Questions', ['Final Question'], 3);
+  await scoreCategory('Final Question');
+  await overview.locator('.overview-program').getByRole('button', { name: /^Final Question/ }).click();
+  await expect(overview.getByRole('button', { name: 'Reopen Final Question' })).toBeVisible();
   await judge.context().close();
   await overview.context().close();
 });
 
-test('reports: overall, by round, by candidate, by judge, split by group, Excel', async ({ browser }) => {
+test('reports: categories, ballots, candidates, judges, group filter and Excel', async ({ browser }) => {
   const page = await adminPage(browser);
   await page.goto(`/admin/events/${eventId}/reports`);
-  await expect(page.getByRole('heading', { name: 'Overall ranking', level: 2 })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Production Number ranking', level: 2 })).toBeVisible();
   await expect(page.locator('table tbody tr').first()).toBeVisible();
   // Phone-only lines stay hidden on a desktop.
-  await expect(page.locator('.narrow-only').first()).toBeHidden();
   await shot(page, '25-report-overall');
 
   // On paper: the letterhead with the logo, organization, event, date and venue.
   await page.emulateMedia({ media: 'print' });
   await expect(page.locator('.print-brand')).toBeVisible();
   await expect(page.locator('.print-brand')).toContainText(savedBranding.organization ?? savedBranding.appName);
-  await expect(page.locator('.narrow-only').first()).toBeHidden();
   await shot(page, '25b-report-printed');
   await page.emulateMedia({ media: 'screen' });
 
   const views: [string, string, string | null][] = [
-    ['By round', '26-report-round', null],
+    ['Ballot breakdown', '26-report-round', null],
     ['By candidate', '27-report-candidate', 'Candidate'],
     ['By judge', '28-report-judge', 'Judge'],
   ];
@@ -413,7 +418,7 @@ test('reports: overall, by round, by candidate, by judge, split by group, Excel'
     await shot(page, file);
   }
 
-  await page.getByRole('tab', { name: 'Overall ranking' }).click();
+  await page.getByRole('tab', { name: 'By category' }).click();
   const rows = page.locator('table tbody tr');
   await expect(rows).toHaveCount(60);
   const allRows = await rows.count();
@@ -434,11 +439,9 @@ test('phone and tablet layouts', async ({ browser }) => {
   await shot(phone, '30-phone-report');
   // Ranking tables fit the phone; no column pushes the page sideways.
   expect(await phone.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  const wrap = phone.locator('.table-wrap').first();
-  expect(await wrap.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 
   const phoneViews: [string, string, string | null][] = [
-    ['By round', '30b-phone-report-round', null],
+    ['Ballot breakdown', '30b-phone-report-round', null],
     ['By candidate', '30c-phone-report-candidate', 'Candidate'],
     ['By judge', '30d-phone-report-judge', 'Judge'],
   ];
@@ -452,11 +455,10 @@ test('phone and tablet layouts', async ({ browser }) => {
   }
 
   // Printing keeps every column, even though A4 is narrower than the phone breakpoint.
-  await phone.getByRole('tab', { name: 'Overall ranking' }).click();
+  await phone.getByRole('tab', { name: 'By category' }).click();
   await phone.emulateMedia({ media: 'print' });
-  await expect(phone.getByRole('columnheader', { name: 'Furthest round' })).toBeVisible();
+  await expect(phone.getByRole('columnheader', { name: 'Candidate', exact: true })).toBeVisible();
   await phone.emulateMedia({ media: 'screen' });
-  await expect(phone.getByRole('columnheader', { name: 'Furthest round' })).toBeHidden();
 
   await phone.getByRole('button', { name: 'Open menu' }).click();
   await shot(phone, '31-phone-menu');

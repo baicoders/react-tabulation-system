@@ -13,4 +13,4 @@ npx playwright test
 - `PW_CHANNEL`: the installed browser to use, default `chrome` (or `msedge`).
 - `ADMIN_PASSWORD`: read from the repo's `.env` if not set.
 
-The tests run in order on one worker because one event moves through its rounds. Each run starts the demo event over (testing mode), so it can be repeated.
+The tests run on one worker. Reseed the disposable demo before each full run. The suite opens its first category and rehearses scoring, advancement, and reporting. Set `SCREENSHOT_DIR` to redirect screenshots from the default documentation directory.

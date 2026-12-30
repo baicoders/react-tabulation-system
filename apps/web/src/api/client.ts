@@ -41,7 +41,10 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     },
   });
   if (res.status === 204) return undefined as T;
-  const body = await res.json().catch(() => ({}));
+  const body = await res.json().catch((err: unknown) => {
+    if (init.signal?.aborted || res.ok) throw err;
+    return {};
+  });
   if (!res.ok) throw new ApiError(res.status, body.error ?? res.statusText, body);
   return body as T;
 }

@@ -1,3 +1,4 @@
+import './config';
 import bcrypt from 'bcryptjs';
 import { prisma } from './lib/prisma';
 
@@ -27,7 +28,7 @@ async function main() {
   await prisma.event.deleteMany({ where: { name: EVENT_NAME } });
 
   const event = await prisma.event.create({
-    data: { name: EVENT_NAME, date: new Date('2026-11-14T18:00:00+08:00'), venue: 'ACLC College of Ormoc gymnasium', status: 'ACTIVE', testingMode: true },
+    data: { name: EVENT_NAME, date: new Date('2026-11-14T18:00:00+08:00'), venue: 'ACLC College of Ormoc gymnasium', testingMode: true },
   });
 
   const house = await prisma.group.create({
@@ -67,23 +68,20 @@ async function main() {
         order: index + 1,
         name: r.name,
         kind: 'kind' in r ? r.kind : 'SCORED',
-        advanceCount: r.advanceCount,
-        status: index === 0 ? 'OPEN' : 'PENDING',
+        rosterMode: index === 0 ? 'ALL' : 'CUT',
       },
     });
-    if (r.criteria.length) {
+    {
       const category = await prisma.category.create({
         data: {
-          roundId: round.id,
+          id: round.id, roundId: round.id,
           name: r.name,
           criteria: { create: r.criteria.map(([name, weight], order) => ({ name, minPoints: 1, maxPoints: 10, weight, order })) },
         },
       });
       categoryIds.push(category.id);
     }
-    if (index === 0) {
-      await prisma.roundEntry.createMany({ data: candidates.map((c) => ({ roundId: round.id, candidateId: c.id })) });
-    }
+
   }
 
 
@@ -94,7 +92,7 @@ async function main() {
     });
   }
 
-  console.log(`Demo event "${EVENT_NAME}": ${candidates.length} candidates, ${ROUNDS.length} rounds, ${JUDGES.length} judges (password judge1234)`);
+  console.log(`Demo event "${EVENT_NAME}": ${candidates.length} candidates, ${ROUNDS.length} categories, ${JUDGES.length} judges (password judge1234)`);
 }
 
 main()

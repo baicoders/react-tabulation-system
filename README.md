@@ -1,8 +1,10 @@
 # ACLC Ormoc Tabulation System
 
+This comparison branch lets new events run independent categories and apply explicit advancement cuts. The original staged workflow remains available for retained events. [Option 1 walkthrough and demo](docs/explicit-category-cuts.md)
+
 The tabulation system of ACLC College of Ormoc City for its pageants and contests. Judges score candidates from their own PCs over the campus LAN, and the server computes rankings and reports as soon as scores come in. Hara ng ACLC Ormoc 2026 is the first event run on it.
 
-Nothing is hardcoded to one event. Each event sets its own rounds, cut-offs (Top N), candidate groups, criteria and scoring method. The school's name, seal and colour are set once in **Settings** and appear on every screen and every event's printed reports. The software itself is called Tally, and another school could run it with its own branding.
+Nothing is hardcoded to one event. Each event sets its own categories, criteria, candidate groups, and optional advancement cuts. The school's name, seal and colour are set once in **Settings** and appear on every screen and every event's printed reports. The software itself is called Tally, and another school could run it with its own branding.
 
 The flow is kept simple: **judges input scores, the system calculates, the admin shows the report.**
 
@@ -27,9 +29,9 @@ Every screen, arranged by user journey (admin setup, judge scoring, running the 
 
 ## Features
 
-- **Admin**: manage events, candidates (with pictures), rounds, categories, criteria and judges; bulk import from CSV or Excel; reports by candidate, judge, category and overall.
+- **Admin**: manage events, candidates (with pictures), categories, rosters, criteria and judges; bulk import from CSV or Excel; reports by candidate, judge and category, plus combined category standings.
 - **Judge**: log in with their name and a password set by the Admin, then score candidates by category.
-- **General scoring engine**: average scores, weights, carry-over between rounds, drop highest and lowest, tie detection at the cut line. See [docs/scoring.md](docs/scoring.md).
+- **General scoring engine**: average scores, weighted criteria, drop highest and lowest, tie detection at the cut line. See [docs/scoring.md](docs/scoring.md).
 - **Built for large fields**: server-side pagination, debounced search, WebP thumbnails, lazy-loaded images and memoized score rows keep screens smooth with hundreds of candidates. See [docs/performance.md](docs/performance.md).
 - **Testing mode**: rehearse with fake scores. Judges get `Shift + J` (random scores) and `Shift + P` (perfect scores) shortcuts, and **Start over** clears the rehearsal.
 - **Go live / Finish event**: judges can log in only to the one live event.
@@ -48,7 +50,7 @@ Every screen, arranged by user journey (admin setup, judge scoring, running the 
 
 ## Database
 
-Everything belongs to an **event**. The core of the data is a **score**: one judge's points for one candidate on one criterion. Rounds narrow the field through `RoundEntry`, and pair-vote rounds (such as Deba Teh) use `Pair` and `PairVote` instead of scores.
+Everything belongs to an **event**. The core of the data is a **score**: one judge's points for one candidate on one criterion. Each category has one internal execution record in `Round`. Its `RoundEntry` rows record eligibility and finalized standings. Pair-vote categories use `Pair` and `PairVote` for ballots.
 
 ![Tally database relationships, animated](docs/erd.svg)
 
@@ -361,9 +363,9 @@ On another PC on the same network, open a browser and go to the server's address
 
 1. On the login page choose **Admin** and log in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from `.env`.
 2. Open **Settings** and set the system name, the school's full name, the seal (a square PNG with a transparent background prints best) and the brand colour.
-3. Open **All events > New event** and set up the first event. The checklist in [docs/deployment.md](docs/deployment.md) walks through groups, candidates, rounds, judges, a rehearsal in testing mode and the event day itself.
+3. Open **All events > New event** and set up the first event. The checklist in [docs/deployment.md](docs/deployment.md) walks through groups, candidates, categories, judges, a rehearsal in testing mode and the event day itself.
 
-Want sample data to practise on first? This adds a demo event with 60 candidates, 6 rounds and 5 judges (password `judge1234`):
+Want sample data to practise on first? This adds a demo event with 60 candidates, 6 categories and 5 judges (password `judge1234`):
 
 ```powershell
 docker compose exec api node dist/seed-demo.js
@@ -382,7 +384,11 @@ docker compose exec api node dist/seed-demo.js
 | `api` keeps restarting | Run `docker compose logs api`. Usually a password with a symbol in `.env`; use letters and numbers only. |
 | Cannot log in as admin | The account was created with the values from the first start. Check `.env`; if the password was changed afterwards, set a new `ADMIN_USERNAME` and run `docker compose up -d` to create that admin. |
 
-### Updating to a new version
+### Updating to the category-first version
+
+Use a fresh database. Keep your existing database and application release together for reference. See the [rollout steps](docs/explicit-category-cuts.md#rehearsal-and-rollout).
+
+### Routine updates after that
 
 ```powershell
 cd C:\react-tabulation-system
@@ -494,7 +500,7 @@ docker-compose.dev.yml development stack with hot reload
 
 ## Demo data
 
-Load a sample event shaped like Hara ng ACLC Ormoc 2026 (60 candidates in 3 houses and 2 levels, 6 rounds, 5 judges with password `judge1234`):
+Load a sample event shaped like Hara ng ACLC Ormoc 2026 (60 candidates in 3 houses and 2 levels, 6 categories, 5 judges with password `judge1234`):
 
 ```bash
 npm run seed:demo -w apps/api
@@ -510,4 +516,4 @@ All names, houses, criteria and weights in it are sample data.
 
 ## Status
 
-Working today: login; the admin screens for events, the event overview with its cut ladder, candidates (photos, groups, pagination), groups, rounds and criteria, and judges; judges scoring with auto-save and submit; pair-vote rounds such as Deba Teh; and opening, watching and closing rounds so the Top N move on. Reports cover the overall ranking with titles, each round, each candidate and each judge, split by any group, printable and exportable to Excel. Deductions are handled on paper, outside the system. Candidates import from CSV or Excel, with photos from a ZIP. See the [roadmap](docs/roadmap.md) and the [design notes](docs/design.md).
+Admins set up independent categories, monitor live ballots, and apply advancement cuts when needed. Judges score and submit one category at a time. Category and combined reports print and export to Excel. See the [category workflow](docs/explicit-category-cuts.md) and [scoring rules](docs/scoring.md).

@@ -8,9 +8,9 @@ Provide the historical ballot archive and flag images locally; neither is includ
 npm run seed:hara2026 -w apps/api -- --replay --zip /path/to/Hara2026Results.zip --flags /path/to/flags
 ```
 
-The rehearsal starts in setup with 52 candidates and three judges; the replay contains 2,940 submitted scores. Both use six stages, with Production Number, National Costume and Chukchak as independently judged categories of one shared opening stage. Gown and Deba Teh remain separate scored stages, with the same historical ten-candidate field in the replay. Judge passwords are local fixture credentials printed by the command and must not be used for a real event.
+The rehearsal starts in setup with 52 candidates, eight categories and three judges. Open Production Number, National Costume and Chukchak for the same field. Record the historical Top 20 as a manual cut into Opening Speech. Use Opening Speech's Top 10 to feed both Gown and Deba Teh. Use a manual Top 5 for the historical rehearsal, then a scored Top 3 from Witty Question.
 
-**Historical cut limitation:** the application does not yet implement the actual Top 20 selection or the cross-stage Gown/Deba Teh basis for Top 5. The opening and Deba Teh stages have no automatic cut; the tabulator must choose the next field manually before opening the next stage. The replay preserves the actual historical fields; it does not demonstrate automatic historical advancement. Exact historical Gown/Deba Teh weighting is not assumed.
+The replay contains 2,940 submitted scores, the recorded category rosters, and the four historical advancement decisions. Deba Teh uses the historical scored rubric. The replay records the actual Top 20 and Top 5 because the opening selection included a draw and the exact Gown/Deba Teh weighting remains unconfirmed. The archived Top 10 and Top 3 fields are also preserved as recorded decisions.
 
 The seeder refuses to replace an event with the same name unless `--replace` is explicitly supplied. That option deletes the matching event and its dependent data; use it only on a disposable database after taking any necessary backup.
 
