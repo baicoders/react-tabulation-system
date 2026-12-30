@@ -108,11 +108,11 @@ test('categories run independently and a named cut atomically feeds multiple lat
     const context = await call(sourceStandings([opening.id, debate.id]));
     assert.equal(context[0].kind, 'SCORED');
     assert.deepEqual(context[0].results.find((row: { candidateId: number }) => row.candidateId === ids[2]), {
-      candidateId: ids[2], rank: 3, score: '80',
+      candidateId: ids[2], rank: 3, score: '80', isWithdrawn: false,
     });
     assert.equal(context[1].kind, 'PAIR_VOTE');
     assert.deepEqual(context[1].results.find((row: { candidateId: number }) => row.candidateId === pairs[0].b.id), {
-      candidateId: pairs[0].b.id, won: false, votesFor: 0, votesAgainst: 2,
+      candidateId: pairs[0].b.id, won: false, votesFor: 0, votesAgainst: 2, isWithdrawn: false,
     });
     await call('/events/2147483647/cuts/source-standings?sourceIds=' + opening.id, 'GET', undefined, admin, 409);
     const manualPreview = await call(root + '/cuts/preview', 'POST', manualCut);
@@ -123,6 +123,137 @@ test('categories run independently and a named cut atomically feeds multiple lat
     assert.deepEqual(submissions.map(s => s.status).sort(), [201, 409]);
     const ballots = await call(`/categories/${opening.id}/report`);
     assert.deepEqual(ballots.rows.map((r: { score: number }) => r.score), [100, 90, 80, 80]);
+
+    const withdraw = (candidateId: number, isWithdrawn = true, status = 200) =>
+      call(`/candidates/${candidateId}/withdrawal`, 'POST', { isWithdrawn, reason: 'Withdrew during rehearsal' }, admin, status);
+    const extra = await call(root + '/categories', 'POST', { name: 'Live ballot' }, admin, 201);
+    const extraPair = await call(root + '/categories', 'POST', { name: 'Live pairs', kind: 'PAIR_VOTE' }, admin, 201);
+    const pendingPair = await call(root + '/categories', 'POST', { name: 'Pending pairs', kind: 'PAIR_VOTE', rosterMode: 'CUT' }, admin, 201);
+    const sibling = await call(root + '/categories', 'POST', { name: 'Started destination', rosterMode: 'CUT' }, admin, 201);
+    const oddDraws = [];
+    for (const name of ['Random draw', 'Ranked draw'])
+      oddDraws.push(await call(root + '/categories', 'POST', { name, kind: 'PAIR_VOTE' }, admin, 201));
+    const pendingScored = await call(root + '/categories', 'POST', { name: 'Pending selected field' }, admin, 201);
+    await call(`/categories/${pendingScored.id}/roster`, 'PUT', { mode: 'SELECTED', candidateIds: ids.slice(0, 2) });
+    await prisma.judgeCategory.createMany({ data: [extra, extraPair, pendingPair, sibling, ...oddDraws].map(category => ({ categoryId: category.id, judgeId: judge.id })) });
+    const criterion = await call(`/categories/${extra.id}/criteria`, 'POST', { name: 'Overall', minPoints: 0, maxPoints: 10 }, admin, 201);
+    await call(`/categories/${sibling.id}/criteria`, 'POST', { name: 'Overall', minPoints: 0, maxPoints: 10 }, admin, 201);
+    const shared = { name: 'Shared field', method: 'MANUAL', sourceIds: [opening.id], targetIds: [pendingPair.id, sibling.id], candidateIds: ids.slice(0, 2) };
+    const sharedPreview = await call(root + '/cuts/preview', 'POST', shared);
+    const applied = await call(root + '/cuts', 'POST', { ...shared, fingerprint: sharedPreview.fingerprint }, admin, 201);
+    await call(`/categories/${sibling.id}/open`, 'POST');
+    await call(`/categories/${extra.id}/open`, 'POST');
+    await call(`/categories/${extraPair.id}/open`, 'POST');
+    for (const category of oddDraws) await call(`/categories/${category.id}/open`, 'POST');
+    await call(`/categories/${extraPair.id}/close`, 'POST', {}, admin, 409);
+    await call(`/categories/${extraPair.id}/draw-pairs`, 'POST');
+    const livePairs = (await call(`/categories/${extraPair.id}/tabulation`)).pairs;
+    const existing = livePairs.find((pair: { a: { id: number }; b: { id: number } }) => [pair.a.id, pair.b.id].includes(ids[0]));
+    const points = (candidateId: number, value: number) => ({ candidateId, criterionId: criterion.id, points: value });
+    await call('/judge/scores', 'PUT', { categoryId: extra.id, scores: [points(ids[0], 5)] }, jt);
+    await call('/judge/votes', 'PUT', { pairId: existing.id, winnerId: ids[0] }, jt);
+    const historicalEntries = await prisma.roundEntry.findMany({ where: { roundId: opening.id }, orderBy: { candidateId: 'asc' } });
+    const raceTarget = await call(root + '/categories', 'POST', { name: 'Preview race target', rosterMode: 'CUT' }, admin, 201);
+    const raceCut = { name: 'Preview before withdrawal', method: 'RANKED', sourceIds: [opening.id], targetIds: [raceTarget.id], count: 1 };
+    const racePreview = await call(root + '/cuts/preview', 'POST', raceCut);
+    // Queue withdrawal ahead of stale score and vote writes behind an event-row lock.
+    let unlock!: () => void;
+    let locked!: () => void;
+    const release = new Promise<void>(resolve => { unlock = resolve; });
+    const acquired = new Promise<void>(resolve => { locked = resolve; });
+    const gate = prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Event" WHERE id = ${event.id} FOR UPDATE`;
+      locked();
+      await release;
+    }, { timeout: 15000 });
+    await acquired;
+    async function waitForQueuedLocks(mode: 'UPDATE' | 'SHARE', minimum: number) {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const [result] = await prisma.$queryRaw<{ waiting: number }[]>`
+          SELECT count(*)::integer AS waiting FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND query LIKE ${'%FROM "Event"%FOR ' + mode + '%'}
+        `;
+        if (result.waiting >= minimum) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.fail(`Expected ${minimum} queued event ${mode} locks`);
+    }
+    const requests = [withdraw(ids[0])];
+    try {
+      await waitForQueuedLocks('UPDATE', 1);
+      requests.push(call('/judge/scores', 'PUT', { categoryId: extra.id, scores: [points(ids[0], 10)] }, jt, 409));
+      requests.push(call('/judge/votes', 'PUT', { pairId: existing.id, winnerId: ids[0] }, jt, 409));
+      requests.push(call('/judge/categories/' + extra.id + '/submit', 'POST', {}, jt, 409));
+      requests.push(call('/judge/categories/' + extraPair.id + '/submit-votes', 'POST', {}, jt, 409));
+      await waitForQueuedLocks('SHARE', 4);
+      requests.push(call(`/categories/${extra.id}/close`, 'POST', {}, admin, 409));
+      requests.push(call(root + '/cuts', 'POST', { ...raceCut, fingerprint: racePreview.fingerprint }, admin, 409));
+      await waitForQueuedLocks('UPDATE', 3);
+    } finally {
+      unlock();
+      await gate;
+      await Promise.all(requests);
+    }
+    await withdraw(ids[0], false, 409);
+    for (const [index, category] of oddDraws.entries()) {
+      const path = `/categories/${category.id}`;
+      await call(path + '/close', 'POST', {}, admin, 409);
+      await call(path + '/draw-pairs', 'POST', index === 0 ? { method: 'RANDOM' } : { method: 'RANKED', sourceCategoryId: opening.id });
+      const odd = await call(path + '/tabulation');
+      assert.equal(odd.drawn, true);
+      assert.equal(odd.pairs.length, 1);
+      assert.equal(odd.unmatched.length, 1);
+      assert.notEqual(odd.unmatched[0].id, ids[0]);
+      if (index === 1) assert.equal(odd.unmatched[0].id, ids[2]);
+    }
+    const mixed = await call('/judge/scores', 'PUT', { categoryId: extra.id, scores: [points(ids[0], 10), points(ids[1], 10)] }, jt, 409);
+    assert.deepEqual(mixed.withdrawnCandidateIds, [ids[0]]);
+    const retained = await prisma.score.findMany({ where: { criterionId: criterion.id } });
+    assert.deepEqual(retained.map(score => [score.candidateId, Number(score.points), score.status]), [[ids[0], 5, 'DRAFT']]);
+    await call('/judge/categories/' + extra.id + '/submit', 'POST', {}, jt, 409);
+    await call('/judge/votes', 'PUT', { pairId: existing.id, winnerId: ids[0] }, jt, 409);
+    await call(`/categories/${extraPair.id}/draw-pairs`, 'POST', {}, admin, 409);
+    await call(`/categories/${pendingPair.id}/open`, 'POST', {}, admin, 409);
+    const correction = `/categories/${pendingPair.id}/destination-correction`;
+    const snapshot = await call(correction);
+    await withdraw(ids[3]);
+    const patch = { candidateIds: [ids[1], ids[2]], fingerprint: snapshot.fingerprint, reason: 'Restore an even pair field' };
+    await call(correction, 'PUT', patch, admin, 409);
+    const current = await call(correction);
+    assert.deepEqual(current.roster, snapshot.roster);
+    assert.notEqual(current.fingerprint, snapshot.fingerprint);
+    const siblingBefore = await prisma.roundEntry.findMany({ where: { roundId: sibling.id } });
+    await call(correction, 'PUT', { ...patch, fingerprint: current.fingerprint });
+    assert.deepEqual(await prisma.roundEntry.findMany({ where: { roundId: sibling.id } }), siblingBefore);
+    assert.deepEqual(await call(root + '/cuts').then(rows => rows.find((row: { id: number }) => row.id === applied.id)), applied);
+    await call(`/categories/${pendingPair.id}/open`, 'POST');
+    const winnerTarget = await call(root + '/categories', 'POST', { name: 'Later winners', rosterMode: 'CUT' }, admin, 201);
+    const ranked = await call(root + '/cuts/preview', 'POST', { ...cut, count: 1, sourceIds: [opening.id], targetIds: [winnerTarget.id] });
+    assert.equal(ranked.roster[0].id, ids[1]);
+    for (const candidateId of ids.slice(1, 3)) await withdraw(candidateId);
+    await call(`/categories/${extra.id}/close`, 'POST');
+    await call(`/categories/${extraPair.id}/close`, 'POST');
+    for (const category of oddDraws) await call(`/categories/${category.id}/close`, 'POST');
+    await call(`/categories/${sibling.id}/close`, 'POST');
+    await call(`/categories/${pendingPair.id}/close`, 'POST', {}, admin, 409);
+    await call(`/categories/${pendingPair.id}/draw-pairs`, 'POST');
+    await call(`/categories/${pendingPair.id}/close`, 'POST');
+    await call(root + '/cuts/preview', 'POST', { ...pairCut, sourceIds: [extraPair.id], targetIds: [winnerTarget.id] }, admin, 409);
+    const pendingEntry = () => prisma.roundEntry.findUniqueOrThrow({
+      where: { roundId_candidateId: { roundId: pendingScored.id, candidateId: ids[0] } },
+    });
+    assert.equal((await pendingEntry()).isWithdrawn, true);
+    await withdraw(ids[0], false);
+    assert.equal((await pendingEntry()).isWithdrawn, false);
+    await withdraw(ids[0]);
+    assert.equal((await pendingEntry()).isWithdrawn, true);
+    await call(`/categories/${extra.id}/reopen`, 'POST');
+    assert.equal((await call('/judge/sheet', 'GET', undefined, jt)).categories.find((category: { id: number }) => category.id === extra.id).required, 0);
+    await call(`/categories/${extra.id}/close`, 'POST');
+    assert.equal(await prisma.pairVote.count({ where: { pairId: existing.id, winnerId: ids[0] } }), 1);
+    assert.deepEqual(await prisma.score.findMany({ where: { criterionId: criterion.id } }), retained);
+    assert.deepEqual(await prisma.roundEntry.findMany({ where: { roundId: opening.id }, orderBy: { candidateId: 'asc' } }), historicalEntries);
   } finally {
     if (eventId) await prisma.event.delete({ where: { id: eventId } });
     await new Promise<void>(resolve => server.close(() => resolve()));
