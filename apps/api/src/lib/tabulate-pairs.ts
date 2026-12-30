@@ -23,6 +23,7 @@ export interface PairTally {
   votesB: number;
   winnerId: number | null;
   tied: boolean;
+  voided: boolean;
 }
 
 /**
@@ -63,7 +64,8 @@ export async function tabulatePairRound(roundId: number, db: Prisma.TransactionC
     const votesA = submitted.filter((v) => v.winnerId === p.candidateAId).length;
     const votesB = submitted.filter((v) => v.winnerId === p.candidateBId).length;
     const decided = judges.length > 0 && submitted.length >= judges.length;
-    const tied = decided && votesA === votesB;
+    const voided = p.voidedAt !== null;
+    const tied = !voided && decided && votesA === votesB;
     return {
       id: p.id,
       order: p.order,
@@ -73,23 +75,28 @@ export async function tabulatePairRound(roundId: number, db: Prisma.TransactionC
       castB: votes.filter((v) => v.winnerId === p.candidateBId).length,
       votesA,
       votesB,
-      winnerId: !decided || tied ? null : votesA > votesB ? p.candidateAId : p.candidateBId,
+      winnerId: voided || !decided || tied ? null : votesA > votesB ? p.candidateAId : p.candidateBId,
       tied,
+      voided,
     };
   });
 
-  const allVotes = round.pairs.flatMap((p) => p.votes).filter(countsVote);
+  const activePairs = pairs.filter(pair => !pair.voided);
+  const allVotes = round.pairs.filter(pair => !pair.voidedAt).flatMap((p) => p.votes).filter(countsVote);
   const progress: JudgeProgress[] = judges.map((j) => {
     const mine = allVotes.filter((v) => v.judgeId === j.id);
     const submitted = mine.filter((v) => v.status === 'SUBMITTED').length;
-    const required = pairs.length;
-    return { id: j.id, name: j.name, categoryIds: [], required, scored: mine.length, submittedCategoryIds: [], done: required > 0 && submitted >= required };
+    const required = activePairs.length;
+    return { id: j.id, name: j.name, categoryIds: [], required, scored: mine.length, submittedCategoryIds: [], done: round.pairsDrawnAt !== null && submitted >= required };
   });
-  const complete = pairs.length > 0 && progress.length > 0 && progress.every((p) => p.done);
+  const complete = round.pairsDrawnAt !== null && progress.length > 0 && progress.every((p) => p.done);
 
   const paired = new Set(pairs.flatMap((p) => [p.a.id, p.b.id]));
-  const rows = round.entries
-    .filter((e) => paired.has(e.candidateId))
+  const eligible = round.entries.filter(entry => !entry.isWithdrawn);
+  const unmatched = round.pairsDrawnAt ? eligible.filter(entry => !paired.has(entry.candidateId)).map(entry => toCandidate(entry.candidate)) : [];
+  const activePaired = new Set(activePairs.flatMap(pair => [pair.a.id, pair.b.id]));
+  const rows = eligible
+    .filter((e) => activePaired.has(e.candidateId))
     .map((e) => {
       const pair = pairs.find((p) => p.a.id === e.candidateId || p.b.id === e.candidateId)!;
       const votes = pair.a.id === e.candidateId ? pair.votesA : pair.votesB;
@@ -106,13 +113,15 @@ export async function tabulatePairRound(roundId: number, db: Prisma.TransactionC
     rank: null,
   }));
   return {
-    entries: round.entries.length,
+    entries: eligible.length,
     judges: progress,
     complete: complete && pairs.every(p => !p.tied),
     standings,
     direction: 'desc' as const,
     pairs,
     pairTies: pairs.filter((p) => p.tied).map((p) => p.id),
-    unpaired: round.entries.filter((e) => !paired.has(e.candidateId)).length,
+    unpaired: round.pairsDrawnAt ? unmatched.length : eligible.length,
+    unmatched,
+    drawn: round.pairsDrawnAt !== null,
   };
 }

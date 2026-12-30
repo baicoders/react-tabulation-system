@@ -135,19 +135,19 @@ eventCategories.post('/categories/:id/:action(open|close|reopen|unlock|clear-reh
       if (row.status !== 'OPEN') throw new CategoryActionError('Open this category before changing its ballots.');
       const [rubric] = row.categories;
       if (action === 'draw-pairs') {
-        if (row.kind !== 'PAIR_VOTE' || await tx.pairVote.count({ where: { pair: { roundId: row.id } } }))
-          throw new CategoryActionError('Pairs can be drawn for a pair-vote category until its first vote.');
+        if (row.kind !== 'PAIR_VOTE' || await tx.pair.count({ where: { roundId: row.id, OR: [{ voidedAt: { not: null } }, { votes: { some: {} } }] } }))
+          throw new CategoryActionError('Pairs can be redrawn only before voting and before any pair is voided.');
         const draw = z.discriminatedUnion('method', [
           z.object({ method: z.literal('RANDOM') }),
           z.object({ method: z.literal('RANKED'), sourceCategoryId: id }),
         ]).parse(req.body?.method ? req.body : { method: 'RANDOM' });
-        let entries = await tx.roundEntry.findMany({ where: { roundId: row.id }, orderBy: { candidateId: 'asc' } });
+        let entries = await tx.roundEntry.findMany({ where: { roundId: row.id, isWithdrawn: false }, orderBy: { candidateId: 'asc' } });
         if (draw.method === 'RANDOM') {
           for (let i = entries.length - 1; i > 0; i--) {
             const j = randomInt(i + 1);
             [entries[i], entries[j]] = [entries[j], entries[i]];
           }
-        } else {
+        } else if (entries.length >= 2) {
           const source = await tx.round.findFirst({ where: { id: draw.sourceCategoryId, eventId, status: 'CLOSED', kind: 'SCORED' }, include: { entries: { include: { candidate: { select: { number: true } } } } } });
           const ranking = new Map(source?.entries.map(e => [e.candidateId, e]));
           if (!entries.every(e => ranking.get(e.candidateId)?.rank != null))
@@ -157,24 +157,25 @@ eventCategories.post('/categories/:id/:action(open|close|reopen|unlock|clear-reh
             const second = ranking.get(b.candidateId)!;
             return first.rank! - second.rank! || first.candidate.number - second.candidate.number;
           });
-          const half = entries.length / 2;
+          const half = Math.floor(entries.length / 2);
           entries = entries.slice(0, half).flatMap((e, i) => [e, entries[entries.length - 1 - i]]);
         }
         await tx.pair.deleteMany({ where: { roundId: row.id } });
-        await tx.pair.createMany({ data: Array.from({ length: entries.length / 2 }, (_, i) => ({
+        await tx.pair.createMany({ data: Array.from({ length: Math.floor(entries.length / 2) }, (_, i) => ({
           roundId: row.id, order: i, candidateAId: entries[i * 2].candidateId, candidateBId: entries[i * 2 + 1].candidateId,
         })) });
+        await tx.round.update({ where: { id: row.id }, data: { pairsDrawnAt: new Date() } });
       } else if (action === 'unlock') {
         const judgeId = id.parse(req.body?.judgeId);
         if (!rubric.judges.some(j => j.judgeId === judgeId)) throw new CategoryActionError('Choose an assigned judge.', 400);
         await tx.score.updateMany({ where: { judgeId, criterion: { categoryId: rubric.id }, candidate: { roundEntries: { some: { roundId: row.id, isWithdrawn: false } } } }, data: { status: 'DRAFT' } });
-        await tx.pairVote.updateMany({ where: { judgeId, pair: { roundId: row.id } }, data: { status: 'DRAFT' } });
+        await tx.pairVote.updateMany({ where: { judgeId, pair: { roundId: row.id, voidedAt: null } }, data: { status: 'DRAFT' } });
         await tx.auditLog.create({ data: { eventId, actor: req.user!.name, action: 'category.unlock', details: { categoryId, judgeId } } });
         return;
       } else {
         if (!event.testingMode) throw new CategoryActionError('Enable testing mode before clearing rehearsal ballots.');
         await tx.score.deleteMany({ where: { isTest: true, criterion: { categoryId: rubric.id }, candidate: { roundEntries: { some: { roundId: row.id, isWithdrawn: false } } } } });
-        await tx.pairVote.deleteMany({ where: { isTest: true, pair: { roundId: row.id } } });
+        await tx.pairVote.deleteMany({ where: { isTest: true, pair: { roundId: row.id, voidedAt: null } } });
       }
       await tx.auditLog.create({ data: { eventId, actor: req.user!.name, action: 'category.' + action, details: { categoryId } } });
       return;
@@ -196,10 +197,12 @@ eventCategories.post('/categories/:id/:action(open|close|reopen|unlock|clear-reh
         throw new CategoryActionError('An applied cut uses these finalized results.');
       await tx.roundEntry.updateMany({ where: { roundId: categoryId }, data: { score: null, rank: null, advanced: null } });
       await tx.roundEntry.updateMany({ where: { roundId: categoryId, candidate: { isWithdrawn: true } }, data: { isWithdrawn: true } });
+      await tx.pair.updateMany({ where: { roundId: categoryId, voidedAt: null,
+        OR: [{ candidateA: { isWithdrawn: true } }, { candidateB: { isWithdrawn: true } }] }, data: { voidedAt: new Date() } });
     } else {
       if (row.status !== 'OPEN') throw new CategoryActionError('Open the category before finalizing.');
       const tab = await tabulateRound(categoryId, tx);
-      if (!tab.complete || tab.unpaired || tab.pairTies.length || tab.standings.length !== row._count.entries)
+      if (!tab.complete || tab.pairTies.length || (row.kind === 'SCORED' && tab.standings.length !== row._count.entries))
         throw new CategoryActionError(tab.pairTies.length ? 'Resolve tied pairs before finalizing.' : 'Every assigned judge must submit a complete ballot before finalizing.');
       for (const s of tab.standings) await tx.roundEntry.update({ where: { roundId_candidateId: { roundId: categoryId, candidateId: s.candidateId } }, data: { score: s.score, rank: s.rank } });
     }
@@ -246,8 +249,8 @@ eventCategories.get('/events/:eventId/cuts/source-standings', admin, async (req,
       }
       const { pairs } = await tabulateRound(source.id, tx);
       const outcomes = pairs.flatMap(pair => [
-        { candidateId: pair.a.id, isWithdrawn: entries.some(entry => entry.candidateId === pair.a.id && entry.isWithdrawn), won: pair.winnerId === pair.a.id, votesFor: pair.votesA, votesAgainst: pair.votesB },
-        { candidateId: pair.b.id, isWithdrawn: entries.some(entry => entry.candidateId === pair.b.id && entry.isWithdrawn), won: pair.winnerId === pair.b.id, votesFor: pair.votesB, votesAgainst: pair.votesA },
+        { candidateId: pair.a.id, isWithdrawn: entries.some(entry => entry.candidateId === pair.a.id && entry.isWithdrawn), won: pair.winnerId === pair.a.id, votesFor: pair.voided ? null : pair.votesA, votesAgainst: pair.voided ? null : pair.votesB },
+        { candidateId: pair.b.id, isWithdrawn: entries.some(entry => entry.candidateId === pair.b.id && entry.isWithdrawn), won: pair.winnerId === pair.b.id, votesFor: pair.voided ? null : pair.votesB, votesAgainst: pair.voided ? null : pair.votesA },
       ]);
       return { ...source, kind: 'PAIR_VOTE' as const, results: entries.map(entry => outcomes.find(outcome => outcome.candidateId === entry.candidateId) ?? { candidateId: entry.candidateId, isWithdrawn: entry.isWithdrawn, won: false, votesFor: null, votesAgainst: null }) };
     }));

@@ -88,5 +88,7 @@ export async function tabulateRound(roundId: number, db: Prisma.TransactionClien
     pairs: [] as PairTally[],
     pairTies: [] as number[],
     unpaired: 0,
+    unmatched: [],
+    drawn: false,
   };
 }
