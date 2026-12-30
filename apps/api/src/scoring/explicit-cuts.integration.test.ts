@@ -156,17 +156,6 @@ test('categories run independently and a named cut atomically feeds multiple lat
     const raceTarget = await call(root + '/categories', 'POST', { name: 'Preview race target', rosterMode: 'CUT' }, admin, 201);
     const raceCut = { name: 'Preview before withdrawal', method: 'RANKED', sourceIds: [opening.id], targetIds: [raceTarget.id], count: 1 };
     const racePreview = await call(root + '/cuts/preview', 'POST', raceCut);
-    // Queue withdrawal ahead of stale score and vote writes behind an event-row lock.
-    let unlock!: () => void;
-    let locked!: () => void;
-    const release = new Promise<void>(resolve => { unlock = resolve; });
-    const acquired = new Promise<void>(resolve => { locked = resolve; });
-    const gate = prisma.$transaction(async tx => {
-      await tx.$queryRaw`SELECT id FROM "Event" WHERE id = ${event.id} FOR UPDATE`;
-      locked();
-      await release;
-    }, { timeout: 15000 });
-    await acquired;
     async function waitForQueuedLocks(mode: 'UPDATE' | 'SHARE', minimum: number) {
       for (let attempt = 0; attempt < 100; attempt++) {
         const [result] = await prisma.$queryRaw<{ waiting: number }[]>`
@@ -179,9 +168,29 @@ test('categories run independently and a named cut atomically feeds multiple lat
       }
       assert.fail(`Expected ${minimum} queued event ${mode} locks`);
     }
-    const requests = [withdraw(ids[0])];
-    try {
-      await waitForQueuedLocks('UPDATE', 1);
+    // Hold the event row until PostgreSQL confirms that competing requests have queued.
+    async function queuedWithdrawal(candidateId: number, enqueue: (requests: Promise<unknown>[]) => Promise<void>) {
+      let unlock!: () => void;
+      let locked!: () => void;
+      const release = new Promise<void>(resolve => { unlock = resolve; });
+      const acquired = new Promise<void>(resolve => { locked = resolve; });
+      const gate = prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM "Event" WHERE id = ${event.id} FOR UPDATE`;
+        locked();
+        await release;
+      }, { timeout: 15000 });
+      await acquired;
+      const requests: Promise<unknown>[] = [withdraw(candidateId)];
+      try {
+        await waitForQueuedLocks('UPDATE', 1);
+        await enqueue(requests);
+      } finally {
+        unlock();
+        await gate;
+        await Promise.all(requests);
+      }
+    }
+    await queuedWithdrawal(ids[0], async requests => {
       requests.push(call('/judge/scores', 'PUT', { categoryId: extra.id, scores: [points(ids[0], 10)] }, jt, 409));
       requests.push(call('/judge/votes', 'PUT', { pairId: existing.id, winnerId: ids[0] }, jt, 409));
       requests.push(call('/judge/categories/' + extra.id + '/submit', 'POST', {}, jt, 409));
@@ -190,11 +199,7 @@ test('categories run independently and a named cut atomically feeds multiple lat
       requests.push(call(`/categories/${extra.id}/close`, 'POST', {}, admin, 409));
       requests.push(call(root + '/cuts', 'POST', { ...raceCut, fingerprint: racePreview.fingerprint }, admin, 409));
       await waitForQueuedLocks('UPDATE', 3);
-    } finally {
-      unlock();
-      await gate;
-      await Promise.all(requests);
-    }
+    });
     await withdraw(ids[0], false, 409);
     for (const [index, category] of oddDraws.entries()) {
       const path = `/categories/${category.id}`;
@@ -217,9 +222,11 @@ test('categories run independently and a named cut atomically feeds multiple lat
     await call(`/categories/${pendingPair.id}/open`, 'POST', {}, admin, 409);
     const correction = `/categories/${pendingPair.id}/destination-correction`;
     const snapshot = await call(correction);
-    await withdraw(ids[3]);
     const patch = { candidateIds: [ids[1], ids[2]], fingerprint: snapshot.fingerprint, reason: 'Restore an even pair field' };
-    await call(correction, 'PUT', patch, admin, 409);
+    await queuedWithdrawal(ids[3], async requests => {
+      requests.push(call(correction, 'PUT', patch, admin, 409));
+      await waitForQueuedLocks('UPDATE', 2);
+    });
     const current = await call(correction);
     assert.deepEqual(current.roster, snapshot.roster);
     assert.notEqual(current.fingerprint, snapshot.fingerprint);
