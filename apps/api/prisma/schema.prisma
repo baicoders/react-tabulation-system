@@ -87,6 +87,7 @@ model GroupValue {
 }
 
 model Candidate {
+  isWithdrawn Boolean @default(false)
   id           Int                   @id @default(autoincrement())
   eventId      Int
   number       Int
@@ -119,6 +120,7 @@ enum RosterMode {
 }
 
 model Round {
+  pairsDrawnAt DateTime?
   id              Int          @id @default(autoincrement())
   eventId         Int
   order           Int
@@ -144,6 +146,7 @@ model Round {
 
 // Which candidates compete in a round, and whether they advanced past it.
 model RoundEntry {
+  isWithdrawn Boolean @default(false)
   roundId     Int
   candidateId Int
   advanced    Boolean?
@@ -223,6 +226,7 @@ model Score {
 }
 
 model Pair {
+  voidedAt DateTime?
   id           Int        @id @default(autoincrement())
   roundId      Int
   candidateAId Int
