@@ -35,9 +35,8 @@ export function JudgesPage() {
 
   if (!event) return <p className="muted">Loading event…</p>;
 
-  // One column per scored category, in round order. Pair-vote rounds have no categories: every judge votes in them.
-  const columns: Column[] = (rubrics.data ?? []).map(c => ({ ...c, closed: event.explicitCuts ? c.status !== 'PENDING' : c.status === 'CLOSED' }));
-  const pairRounds = event.explicitCuts ? [] : event.rounds.filter(r => r.kind === 'PAIR_VOTE');
+  // Scored and pair-vote categories share the same assignment controls.
+  const columns: Column[] = (rubrics.data ?? []).map(c => ({ ...c, closed: c.status !== 'PENDING' }));
   const list = judges.data ?? [];
   const perColumn = (cid: number) => list.filter((j) => j.categoryIds.includes(cid)).length;
   const uncovered = columns.filter((c) => !c.closed && perColumn(c.id) === 0);
@@ -183,9 +182,7 @@ export function JudgesPage() {
         )}
       </div>
       <p className="meta" style={{ marginTop: 12 }}>
-        {pairRounds.length > 0 &&
-          `${pairRounds.map((r) => r.name).join(' and ')} ${pairRounds.length === 1 ? 'is a pair vote, so every judge votes in it' : 'are pair votes, so every judge votes in them'}. `}
-        {event.explicitCuts ? 'Assignments are fixed when the category opens.' : 'Reopen a closed round to change its assignments.'}
+        Assignments are fixed when the category opens.
       </p>
     </section>
   );

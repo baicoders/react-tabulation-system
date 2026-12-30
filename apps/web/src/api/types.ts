@@ -4,7 +4,6 @@ export type TieBreak = 'SHARED_RANK' | 'CATEGORY_SCORE' | 'FIRST_PLACE_COUNT' | 
 export type RoundStatus = 'PENDING' | 'OPEN' | 'CLOSED';
 
 export interface EventListItem {
-  explicitCuts: boolean;
   id: number;
   name: string;
   date: string | null;
@@ -96,10 +95,43 @@ export interface EventCategory {
   order: number;
   kind: RoundKind;
   status: RoundStatus;
-  rubricId: number;
   criteria: Criterion[];
   judgeIds: number[];
   entries: number;
+  rosterMode: 'ALL' | 'SELECTED' | 'CUT';
+  candidateIds: number[];
   fieldCut: { id: number; name: string } | null;
   dropExtremes: boolean;
+}
+
+export interface Tabulation {
+  entries: number;
+  complete: boolean;
+  manualAdvancement?: boolean;
+  configurationErrors?: string[];
+  judges: { id: number; name: string; required: number; scored: number; done: boolean }[];
+  standings: { candidateId: number; number: number; name: string; thumbUrl: string | null; score: number; rank: number | null }[];
+  direction: 'asc' | 'desc';
+  pairs: PairTally[];
+  pairTies: number[];
+  unpaired: number;
+}
+
+interface PairSide {
+  id: number;
+  number: number;
+  name: string;
+  thumbUrl: string | null;
+}
+
+interface PairTally {
+  id: number;
+  a: PairSide;
+  b: PairSide;
+  castA: number;
+  castB: number;
+  votesA: number;
+  votesB: number;
+  winnerId: number | null;
+  tied: boolean;
 }

@@ -33,7 +33,7 @@ export async function tabulatePairRound(roundId: number, db: Prisma.TransactionC
   const round = await db.round.findUniqueOrThrow({
     where: { id: roundId },
     include: {
-      event: { select: { testingMode: true, explicitCuts: true } },
+      event: { select: { testingMode: true } },
       entries: { include: { candidate: { select: { id: true, number: true, name: true, picturePath: true } } } },
       pairs: {
         orderBy: { order: 'asc' },
@@ -54,8 +54,8 @@ export async function tabulatePairRound(roundId: number, db: Prisma.TransactionC
     thumbUrl: pictureUrls(c.picturePath).thumbUrl,
   });
 
-  // Every judge in the event votes in a pair round. A pair is decided only once all of them have submitted.
-  const judges = await db.judge.findMany({ where: { eventId: round.eventId, ...(round.event.explicitCuts ? { categories: { some: { category: { roundId } } } } : {}) }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
+  // A pair is decided once all judges assigned to this category submit.
+  const judges = await db.judge.findMany({ where: { eventId: round.eventId, categories: { some: { category: { roundId } } } }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
 
   const pairs: PairTally[] = round.pairs.map((p) => {
     const votes = p.votes.filter(v => countsVote(v) && judges.some(j => j.id === v.judgeId));
@@ -105,19 +105,12 @@ export async function tabulatePairRound(roundId: number, db: Prisma.TransactionC
     score: r.votes,
     rank: null,
   }));
-  const winners = pairs.flatMap((pair) => pair.winnerId === null ? [] : [pair.winnerId]);
-  const manualAdvancement = round.advanceCount === null || round.advanceCount !== pairs.length;
-
   return {
-    round: { id: round.id, name: round.name, order: round.order, status: round.status, kind: round.kind, advanceCount: round.advanceCount },
     entries: round.entries.length,
     judges: progress,
-    complete: complete && pairs.every((p) => !p.tied),
+    complete: complete && pairs.every(p => !p.tied),
     standings,
     direction: 'desc' as const,
-    advancingIds: manualAdvancement ? [] : winners,
-    manualAdvancement,
-    tieAtCutLine: [] as number[],
     pairs,
     pairTies: pairs.filter((p) => p.tied).map((p) => p.id),
     unpaired: round.entries.filter((e) => !paired.has(e.candidateId)).length,

@@ -22,7 +22,8 @@ const EVENT_NAV: { to: string; label: string; icon: IconName; end?: boolean }[] 
   { to: '', label: 'Overview', icon: 'overview', end: true },
   { to: 'candidates', label: 'Candidates', icon: 'candidates' },
   { to: 'groups', label: 'Groups', icon: 'groups' },
-  { to: 'rounds', label: 'Rounds and criteria', icon: 'rounds' },
+  { to: 'categories', label: 'Categories and criteria', icon: 'rounds' },
+  { to: 'cuts', label: 'Advancement cuts', icon: 'rounds' },
   { to: 'judges', label: 'Judges', icon: 'judges' },
   { to: 'reports', label: 'Reports', icon: 'reports' },
   { to: 'details', label: 'Event details', icon: 'details' },
@@ -77,9 +78,7 @@ export function AdminLayout() {
               <div className="group-label" title={current?.name}>
                 {current?.name ?? 'Loading event…'}
               </div>
-              {EVENT_NAV.flatMap(item => current?.explicitCuts && item.to === 'rounds'
-                ? [{ ...item, label: 'Categories and criteria', to: 'categories' }, { ...item, label: 'Advancement cuts', to: 'cuts' }]
-                : [item]).map((item) => (
+              {EVENT_NAV.map((item) => (
                 <NavLink key={item.label} className="nav-item" to={`/admin/events/${eventId}${item.to ? `/${item.to}` : ''}`} end={item.end}>
                   <Icon name={item.icon} />
                   {item.label}

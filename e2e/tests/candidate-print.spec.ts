@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { expect, test } from '@playwright/test';
 
-test('candidate report starts the first stage on page one and continues across pages', async ({ page }) => {
+test('candidate report starts the first category on page one and continues across pages', async ({ page }) => {
   test.skip(spawnSync('pdftotext', ['-v']).error !== undefined, 'pdftotext is required to inspect printed pages');
   const candidate = { id: 1, number: 21, name: 'Candidate One', thumbUrl: null, groups: [] };
   const event = { id: 1, name: 'Review event', date: null, venue: null, status: 'CLOSED', testingMode: false, _count: { candidates: 1, judges: 1, rounds: 1 }, rounds: [], groups: [] };
@@ -23,7 +23,7 @@ test('candidate report starts the first stage on page one and continues across p
   const pdf = await page.pdf({ format: 'A4', printBackground: true });
   const firstPage = execFileSync('pdftotext', ['-f', '1', '-l', '1', '-layout', '-', '-'], { input: pdf }).toString();
   const allPages = execFileSync('pdftotext', ['-layout', '-', '-'], { input: pdf }).toString();
-  expect(firstPage).toContain('Stage: Opening');
+  expect(firstPage).toContain('Category: Opening');
   expect(firstPage).toContain('Criterion 1');
   expect(allPages).toContain('Criterion 30');
   expect(allPages.split('\f').length).toBeGreaterThan(2);

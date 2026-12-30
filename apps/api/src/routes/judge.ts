@@ -32,7 +32,7 @@ type BallotDb = Prisma.TransactionClient;
 // together. Event finalization and cut operations take the corresponding exclusive event lock.
 async function writeBallot<T>(eventId: number, judgeId: number, work: (db: BallotDb) => Promise<T>) {
   return prisma.$transaction(async db => {
-    const native = await db.$queryRaw<{ id: number }[]>`SELECT id FROM "Event" WHERE id = ${eventId} AND "explicitCuts" FOR SHARE`;
+    const native = await db.$queryRaw<{ id: number }[]>`SELECT id FROM "Event" WHERE id = ${eventId} FOR SHARE`;
     if (native.length) await db.$queryRaw`SELECT id FROM "Judge" WHERE id = ${judgeId} FOR UPDATE`;
     return work(db);
   }, { timeout: 30000 });
@@ -59,7 +59,7 @@ async function submittedCount(judgeId: number, criterionIds: number[], db: Ballo
 
 judgeRouter.get('/judge/sheet', async (req, res) => {
   const judgeId = req.user!.id;
-  const event = await prisma.event.findUniqueOrThrow({ where: { id: req.user!.eventId! }, select: { id: true, name: true, testingMode: true, explicitCuts: true } });
+  const event = await prisma.event.findUniqueOrThrow({ where: { id: req.user!.eventId! }, select: { id: true, name: true, testingMode: true } });
   const rounds = await prisma.round.findMany({
     where: { eventId: event.id, status: 'OPEN', kind: 'SCORED' },
     orderBy: { order: 'asc' },
@@ -98,7 +98,7 @@ judgeRouter.get('/judge/sheet', async (req, res) => {
 
   // Pair-vote rounds: every judge in the event picks one winner per pair.
   const pairRounds = await prisma.round.findMany({
-    where: { eventId: event.id, status: 'OPEN', kind: 'PAIR_VOTE', ...(event.explicitCuts ? { categories: { some: { judges: { some: { judgeId } } } } } : {}) },
+    where: { eventId: event.id, status: 'OPEN', kind: 'PAIR_VOTE', categories: { some: { judges: { some: { judgeId } } } } },
     orderBy: { order: 'asc' },
     include: {
       _count: { select: { entries: true } },
@@ -125,13 +125,13 @@ judgeRouter.get('/judge/sheet', async (req, res) => {
     return { id: r.id, name: r.name, kind: 'PAIR_VOTE' as const, entries: r._count.entries, pairs, voted, submitted };
   });
 
-  res.json({ event, judge: { id: judgeId, name: req.user!.name }, rounds: result, ...(event.explicitCuts ? { categories: result.flatMap(r => r.categories) } : {}), pairRounds: pairRoundsOut, notScoring });
+  res.json({ event, judge: { id: judgeId, name: req.user!.name }, rounds: result, categories: result.flatMap(r => r.categories), pairRounds: pairRoundsOut, notScoring });
 });
 
 /** The pair-vote round, checked: open, in the judge's event. */
 async function pairRoundForJudge(judgeId: number, eventId: number, roundId: number, db: BallotDb) {
-  const round = await db.round.findUnique({ where: { id: roundId }, include: { event: { select: { testingMode: true, explicitCuts: true } }, categories: { where: { judges: { some: { judgeId } } } }, pairs: true } });
-  if (!round || round.eventId !== eventId || round.kind !== 'PAIR_VOTE' || (round.event.explicitCuts && !round.categories.length)) throw new HttpError(404, 'This round is not a pair vote in your event');
+  const round = await db.round.findUnique({ where: { id: roundId }, include: { event: { select: { testingMode: true } }, categories: { where: { judges: { some: { judgeId } } } }, pairs: true } });
+  if (!round || round.eventId !== eventId || round.kind !== 'PAIR_VOTE' || !round.categories.length) throw new HttpError(404, 'This round is not a pair vote in your event');
   if (round.status !== 'OPEN') throw new HttpError(409, `${round.name} is not open for voting`);
   return round;
 }
@@ -161,7 +161,7 @@ judgeRouter.put('/judge/votes', async (req, res) => {
   }
 });
 
-judgeRouter.post('/judge/rounds/:roundId/submit-votes', async (req, res) => {
+judgeRouter.post('/judge/categories/:roundId/submit-votes', async (req, res) => {
   try {
     const judgeId = req.user!.id;
     const { round, voted } = await writeBallot(req.user!.eventId!, judgeId, async db => {

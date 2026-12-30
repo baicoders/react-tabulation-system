@@ -25,7 +25,7 @@ Judges log in to the event whose status is `ACTIVE`. The username is the judge's
 | Method | Path | Body |
 | --- | --- | --- |
 | GET | `/events` | |
-| GET | `/events/:id` | Includes rounds and groups |
+| GET | `/events/:id` | Includes category summaries and groups |
 | POST | `/events` | `{ name, date?, venue?, status?, testingMode? }` |
 | PATCH | `/events/:id` | Any field from POST. Setting `status` to `ACTIVE` (live) is refused while another event is live: judges log in to the one live event |
 | DELETE | `/events/:id` | Also removes candidate photos |
@@ -70,71 +70,43 @@ List response:
 }
 ```
 
-## Event setup (admin)
+## Event setup and operation (admin)
 
-`GET /events` and `GET /events/:id` include `_count` of candidates, judges and rounds. `GET /events/:id` also includes the rounds (with entry counts) and groups (with candidate counts per value).
+| Method | Path | Purpose |
+|---|---|---|
+| GET, POST | `/events/:eventId/categories` | List categories or create with `{ name, kind?, rosterMode?, dropExtremes? }` |
+| PUT | `/categories/:id/roster` | Set `{ mode: "ALL" | "CUT" }` or `{ mode: "SELECTED", candidateIds }` while pending |
+| DELETE | `/categories/:id` | Remove an unstarted category without an applied cut or ballots |
+| POST | `/categories/:id/criteria` | Add `{ name, minPoints, maxPoints, weight? }` to a pending scored category |
+| PATCH, DELETE | `/criteria/:id` | Change or remove a criterion while its category is pending |
+| GET, POST | `/events/:eventId/judges` | List or create judges with `{ name, password, categoryIds? }` |
+| PATCH, DELETE | `/judges/:id` | Edit a judge or remove one whose assigned categories have not started |
+| GET, POST | `/events/:eventId/groups` | List groups or create `{ name, values? }` |
+| PATCH, DELETE | `/groups/:id` | Rename or delete a group |
+| POST | `/groups/:id/values` | Add `{ name }` to a group |
+| DELETE | `/group-values/:id` | Remove a group value |
+| GET | `/categories/:id/tabulation` | Standings, judge progress, completeness and pair outcomes |
+| POST | `/categories/:id/open`, `/close`, `/reopen` | Start, finalize or reopen one category. Opening requires a live event |
+| POST | `/categories/:id/unlock` | Unlock one assigned judge's ballot with `{ judgeId }` |
+| POST | `/categories/:id/draw-pairs` | Draw or redraw before voting. Use `{ method: "RANDOM" }` or `{ method: "RANKED", sourceCategoryId }` |
+| POST | `/categories/:id/clear-rehearsal` | Remove the open category's testing ballots while testing mode is on |
 
-| Method | Path | Body |
-| --- | --- | --- |
-| GET | `/events/:eventId/groups` | |
-| POST | `/events/:eventId/groups` | `{ name, values?: string[] }` |
-| PATCH | `/groups/:id` | `{ name }` |
-| DELETE | `/groups/:id` | |
-| POST | `/groups/:id/values` | `{ name }` |
-| DELETE | `/group-values/:id` | |
-| GET | `/events/:eventId/rounds` | Rounds in order, with categories and criteria |
-| POST | `/events/:eventId/rounds` | `{ name, kind?, advanceCount?, carryOverWeight?, dropExtremes?, tieBreak? }`; order is set to the end |
-| PATCH | `/rounds/:id` | Any field from POST |
-| DELETE | `/rounds/:id` | |
-| POST | `/rounds/:id/categories` | `{ name, weight? }` |
-| PATCH | `/categories/:id` | `{ name?, weight? }` |
-| DELETE | `/categories/:id` | |
-| POST | `/categories/:id/criteria` | `{ name, minPoints, maxPoints, weight? }`; max must be above min |
-| PATCH | `/criteria/:id` | Any field from POST |
-| DELETE | `/criteria/:id` | |
-| GET | `/events/:eventId/judges` | `[{ id, name, categoryIds, submittedScores }]` |
-| POST | `/events/:eventId/judges` | `{ name, password, categoryIds? }`; password at least 4 characters, stored hashed |
-| PATCH | `/judges/:id` | `{ name?, password?, categoryIds? }`. Assigning or unassigning a category in a closed round is refused (`409`); it would change who that round's results came from |
-| DELETE | `/judges/:id` | |
+## Advancement cuts (admin)
 
-Weights are percents (0 to 100) or `null` for equal weights. `carryOverWeight` is a share from 0 to 1. Decimal columns are returned as numbers.
+Preview with `POST /events/:eventId/cuts/preview`, then apply with `POST /events/:eventId/cuts` and the returned `fingerprint`. Both requests take `name`, `method`, `sourceIds`, and `targetIds`. Use `RANKED` with `count`, optional `weights`, and optional `includeTies`. Use `MANUAL` with `candidateIds`, or use `PAIR_WINNERS` with a single finalized pair-vote source.
 
-## Judging (judge)
+`GET /events/:eventId/cuts` returns the decision history. To replace a cut, include `replacesId` and `reason` in both preview and apply. To void without replacing, send `{ reason }` to `POST /events/:eventId/cuts/:cutId/void`. Every original destination must still be pending.
 
-All scoped to the judge's own event and to categories assigned to them, in rounds that are open.
+## Judging
 
-| Method | Path | Notes |
-| --- | --- | --- |
-| GET | `/judge/sheet` | `{ event, judge, rounds: [{ id, name, entries, categories: [{ id, name, criteria, scored, required, submitted }] }] }` |
-| GET | `/judge/categories/:categoryId/candidates` | Candidates in the round, paginated (`page`, `pageSize` up to 100, `q`), each with `thumbUrl`, larger `photoUrl`, and this judge's `scores` by criterion id, plus `locked` |
-| PUT | `/judge/scores` | `{ categoryId, scores: [{ candidateId, criterionId, points }] }` saves drafts; `points: null` clears one. Values outside a criterion's range are refused. `409` after the category is submitted |
-| POST | `/judge/categories/:categoryId/submit` | Locks the category; `409` with the number still missing if any score is empty |
-
-Scores given while testing mode is on are saved with `isTest: true`.
-
-Pair-vote rounds come back in `/judge/sheet` as `pairRounds: [{ id, name, pairs: [{ id, a, b, myVote }], voted, submitted }]`. Open rounds where the judge is assigned no category are left out and named in `notScoring`.
-
-| Method | Path | Notes |
-| --- | --- | --- |
-| PUT | `/judge/votes` | `{ pairId, winnerId }`; the winner must be one of the pair. `409` after the judge submitted |
-| POST | `/judge/rounds/:roundId/submit-votes` | Locks the judge's votes; `409` while any pair has no vote |
-
-## Running rounds (admin)
-
-| Method | Path | Notes |
-| --- | --- | --- |
-| GET | `/rounds/:id/tabulation` | Judges' progress, `complete`, standings from submitted scores, `advancingIds` and `tieAtCutLine` |
-| POST | `/rounds/:id/open` | Fills the round (every candidate for the first round, the advanced ones after that) and opens it. One open round at a time |
-| POST | `/rounds/:id/close` | `{ includeTies? }`. Needs every judge submitted. `409` with `tie` when candidates share the rank at the cut line; send `includeTies: true` to send them all on. Saves each entry's score, rank and `advanced`, and fills the next round |
-| POST | `/rounds/:id/reopen` | Clears the results and empties the next round, if it has not started |
-| POST | `/rounds/:id/pairs` | Pair-vote rounds: `{ method: "RANKED" \| "RANDOM" }`. Ranked pairs 1st with last of the round before (1 v 10, 2 v 9); random is a draw. Needs an even field; can be redone until the first vote |
-| POST | `/rounds/:id/judges/:judgeId/unlock` | Lets one judge change their submitted scores or votes in the round |
-| GET | `/rounds/:id/field` | Lists candidates from the closed previous round, with their existing score, rank and current selection for the next round. |
-| PUT | `/rounds/:id/field` | `{ candidateIds }` sets the next, not-yet-open round's field from the previous round. Existing scores are not changed. |
-| POST | `/rounds/:id/reset-scores` | `{ testOnly? }` (default true). Not allowed on a closed round |
-| POST | `/events/:eventId/start-over` | Rehearsals only (testing mode on): deletes every score, vote, pair and round result, and every round goes back to not started. Candidates, rounds and judges stay |
-
-Opening, closing, reopening, unlocking and resets are written to the audit log.
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/judge/sheet` | Assigned open scored categories and pair-vote ballots |
+| GET | `/judge/categories/:id/candidates` | Paginated roster and this judge's scores |
+| PUT | `/judge/scores` | Save draft scores for one assigned category |
+| POST | `/judge/categories/:id/submit` | Submit a complete scored ballot |
+| PUT | `/judge/votes` | Save a draft pair vote |
+| POST | `/judge/categories/:id/submit-votes` | Submit a complete pair ballot |
 
 ## Bulk import (admin)
 
@@ -150,21 +122,13 @@ Photos from a ZIP are read in the browser and sent one by one to `POST /candidat
 
 ## Reports (admin)
 
-Read only. Built from submitted scores and from the results saved when rounds close. `groupValueId` limits a report to one value of a group (one house, one level) and recounts places from 1 inside it.
-
-| Method | Path | Notes |
-| --- | --- | --- |
-| GET | `/events/:eventId/reports/overall` | `?groupValueId`. Each candidate's place: furthest round reached, then rank there (while that round is open, rank in the last closed round). `title` (Champion, 1st to 3rd Runner-up) once the final round is closed |
-| GET | `/rounds/:id/report` | `?groupValueId`. Per candidate: category scores (judges' average, out of 100), score, rank, whether they went on; for pair rounds the opponent and votes |
-| GET | `/categories/:id/report` | `?groupValueId`. Independent category averages and ranks from complete submissions by assigned judges, plus submission counts and completion state. Ranks use unrounded values. |
-| GET | `/candidates/:id/report` | Every round the candidate entered, with each judge's points per criterion, or their vote in a pair round |
-| GET | `/rounds/:id/judges/:judgeId/report` | Every score one judge gave in a round, with their total out of 100 and when it was saved |
-
-The screen prints any report (signature lines on the overall and judge reports) and exports it to Excel in the browser.
-
-## Coming next
-
-See the [roadmap](roadmap.md).
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/categories/:id/report` | Individual scores and ranks with optional `groupValueId` |
+| GET | `/categories/:id/ballots` | Ballot breakdown or pair outcomes with optional `groupValueId` |
+| GET | `/events/:eventId/reports/combined-categories` | Raw totals across the finalized scored `categoryIds`, with optional `weights` and `groupValueId` |
+| GET | `/candidates/:id/report` | One candidate's category ballots and results |
+| GET | `/categories/:id/judges/:judgeId/report` | One judge's ballots for a category |
 
 ## Live updates
 
@@ -172,6 +136,6 @@ See the [roadmap](roadmap.md).
 | --- | --- | --- | --- |
 | GET | `/events/:eventId/stream` | Admin, or a judge of that event | Server-Sent Events. Each message is `data: { "type": ..., "roundId"? }` |
 
-Types: `scores` (a judge saved or submitted scores), `votes` (pair votes), `round` (opened, closed, reopened, pairs set, scores unlocked or reset, Start over), `event` (Go live, Finish, testing mode), `judges` (assignment changed). A notice carries no scores: each screen reloads only the data it shows, through the normal API with its own permissions. A comment line every 20 seconds keeps the connection open, and the `X-Accel-Buffering: no` header stops nginx from holding messages back.
+Types: `scores` (a judge saved or submitted scores), `votes` (pair votes), `round` (opened, closed, reopened, pairs set, scores unlocked or cleared, cut applied or corrected), `event` (Go live, Finish, testing mode), `judges` (assignment changed). A notice carries no scores: each screen reloads only the data it shows, through the normal API with its own permissions. A comment line every 20 seconds keeps the connection open, and the `X-Accel-Buffering: no` header stops nginx from holding messages back.
 
 The browser reads the stream with `fetch` (so the login token travels in a header, not the URL) in `apps/web/src/hooks/useLiveUpdates.ts`, reconnects after 3 seconds, and collapses a burst of notices into one reload.

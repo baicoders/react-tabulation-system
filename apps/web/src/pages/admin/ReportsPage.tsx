@@ -2,13 +2,12 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useDebouncedCallback, useLiveUpdates } from '../../hooks/useLiveUpdates';
 import { useAdmin } from './AdminLayout';
-import { CandidateReport, CategoryReport, CombinedCategoriesReport, JudgeReport, OverallReport, RoundReport } from './reportViews';
+import { CandidateReport, CategoryReport, CombinedCategoriesReport, JudgeReport, RoundReport } from './reportViews';
 
 const VIEWS = [
   { key: 'category', label: 'By category' },
   { key: 'combined', label: 'Combined categories' },
-  { key: 'overall', label: 'Overall ranking' },
-  { key: 'round', label: 'By round' },
+  { key: 'round', label: 'Ballot breakdown' },
   { key: 'candidate', label: 'By candidate' },
   { key: 'judge', label: 'By judge' },
 ] as const;
@@ -22,7 +21,7 @@ export function ReportsPage() {
   const [version, setVersion] = useState(0);
   const bump = useDebouncedCallback(() => setVersion((v) => v + 1), 500);
   useLiveUpdates(event?.id, bump);
-  const views = event?.explicitCuts ? VIEWS.filter(v => v.key !== 'overall') : VIEWS;
+  const views = VIEWS;
   const view = (views.find((v) => v.key === params.get('view'))?.key ?? 'category') as View;
 
   // Filters live in the URL, so a report can be reloaded or shared as it is.
@@ -53,12 +52,11 @@ export function ReportsPage() {
       <div className="tabs no-print" role="tablist">
         {views.map((v) => (
           <button key={v.key} role="tab" aria-selected={view === v.key} onClick={() => set({ view: v.key })}>
-            {event.explicitCuts && v.key === 'round' ? 'Ballot breakdown' : v.label}
+            {v.label}
           </button>
         ))}
       </div>
 
-      {view === 'overall' && <OverallReport event={event} params={params} set={set} version={version} />}
       {view === 'round' && <RoundReport event={event} params={params} set={set} version={version} />}
       {view === 'category' && <CategoryReport event={event} params={params} set={set} version={version} />}
       {view === 'combined' && <CombinedCategoriesReport event={event} params={params} set={set} version={version} />}

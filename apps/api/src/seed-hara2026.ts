@@ -1,3 +1,4 @@
+import './config';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import bcrypt from 'bcryptjs';
@@ -13,10 +14,8 @@ import { tabulateRound } from './lib/tabulate';
  * The candidates, criteria, judges and ballots are transcribed from the old system's
  * Hara_2026_United_Nations seeder and its post-event database dump (Hara2026Results.zip).
  *
- * Stages follow the category-first model: a stage holds the categories judged over one field. The
- * opening segments ran at the same time over the same 52 candidates, so they are three categories of
- * one stage rather than three rounds. Each category keeps its own ranking and award; the stage only
- * decides the cut.
+ * Opening segments ran over the same 52 candidates. They have separate categories, awards and
+ * ballots. Explicit cut decisions record the fields for later categories.
  *
  * Modes:
  *
@@ -381,7 +380,6 @@ async function readOldDump(zipPath: string) {
 
 interface Structure {
   eventId: number;
-  roundIds: number[];
   categoryIds: number[];
   judgeIds: Map<string, number>;
   candidateIds: Map<number, number>;
@@ -417,34 +415,19 @@ async function createStructure(name: string, replay: boolean, flagsDir: string |
     }
   }
 
-  const roundIds: number[] = [];
   const categoryIds: number[] = [];
-  for (const [index, spec] of STAGES.entries()) {
-    const isPairVote = Boolean(spec.pairVote) && !replay;
-    const round = await prisma.round.create({
-      data: {
-        eventId: event.id,
-        order: index + 1,
-        name: spec.name,
-        kind: isPairVote ? 'PAIR_VOTE' : 'SCORED',
-        // A hand-decided cut leaves the field to the tabulator; the final stage sends nobody on.
-        advanceCount: spec.advanceCount,
-      },
-    });
-    roundIds.push(round.id);
-    if (isPairVote) continue;
-    for (const [order, category] of spec.categories.entries()) {
-      const created = await prisma.category.create({
-        data: {
-          roundId: round.id,
-          name: category.name,
-          order,
-          // Explicit shares only where the categories do not split the cut equally.
-          weight: category.cutWeight ?? null,
-          criteria: { create: category.criteria.map(([criterion, max], i) => ({ name: criterion, minPoints: 0, maxPoints: max, order: i })) },
-        },
+  for (const [stageIndex, spec] of STAGES.entries()) {
+    for (const category of spec.categories) {
+      const isPairVote = Boolean(spec.pairVote) && !replay;
+      const round = await prisma.round.create({
+        data: { eventId: event.id, order: categoryIds.length + 1, name: category.name,
+          kind: isPairVote ? 'PAIR_VOTE' : 'SCORED', rosterMode: stageIndex === 0 ? 'ALL' : 'CUT' },
       });
-      categoryIds.push(created.id);
+      await prisma.category.create({
+        data: { id: round.id, roundId: round.id, name: category.name,
+          criteria: { create: isPairVote ? [] : category.criteria.map(([name, maxPoints], order) => ({ name, minPoints: 0, maxPoints, order })) } },
+      });
+      categoryIds.push(round.id);
     }
   }
 
@@ -456,7 +439,7 @@ async function createStructure(name: string, replay: boolean, flagsDir: string |
     judgeIds.set(judgeName, judge.id);
   }
 
-  return { eventId: event.id, roundIds, categoryIds, judgeIds, candidateIds };
+  return { eventId: event.id, categoryIds, judgeIds, candidateIds };
 }
 
 async function replaceEvent(name: string, replace: boolean) {
@@ -469,15 +452,11 @@ async function replaceEvent(name: string, replace: boolean) {
 /** The clean event: full structure, no scores. Everything starts as it would before the pageant. */
 async function seedClean(flagsDir: string | null) {
   await replaceEvent(EVENT_NAME, FLAGS.replace);
-  const structure = await createStructure(EVENT_NAME, false, flagsDir);
-  await prisma.roundEntry.createMany({
-    data: CANDIDATES.map(([number]) => ({ roundId: structure.roundIds[0], candidateId: structure.candidateIds.get(number)! })),
-    skipDuplicates: true,
-  });
+  await createStructure(EVENT_NAME, false, flagsDir);
   console.log(`\nClean event "${EVENT_NAME}" is ready (status "Setting up"):`);
-  console.log(`  ${CANDIDATES.length} candidates with Country groups, ${STAGES.length} stages, ${JUDGES.length} judges`);
+  console.log(`  ${CANDIDATES.length} candidates with Country groups, ${STAGES.flatMap(stage => stage.categories).length} categories, ${JUDGES.length} judges`);
   console.log(`  Judges log in with their name and: ${JUDGES.map(([n, p]) => `${n}=${p}`).join(', ')}`);
-  console.log('  The opening stage holds three categories judged over the same 52: PRODUCTION NUMBER,');
+  console.log('  Open the three opening categories for the same 52: PRODUCTION NUMBER,');
   console.log('  NATIONAL COSTUME and CHUKCHAK. Judges switch between them on one score sheet.');
   console.log('  Historical Top 20 and Top 5 cuts require manual field selection; automatic cuts do not reproduce them.');
   console.log('  Activate it on the Events screen when the rehearsal night starts.');
@@ -496,7 +475,7 @@ async function seedReplay(zipPath: string, flagsDir: string | null) {
   // Old criterion identity (category code + name) to the new criterion ids.
   const newCriterionIds = new Map<string, number>();
   const categories = await prisma.category.findMany({
-    where: { roundId: { in: structure.roundIds } },
+    where: { roundId: { in: structure.categoryIds } },
     include: { criteria: true },
   });
   for (const category of categories) {
@@ -513,36 +492,45 @@ async function seedReplay(zipPath: string, flagsDir: string | null) {
   });
   for (let i = 0; i < rows.length; i += 500) await prisma.score.createMany({ data: rows.slice(i, i + 500), skipDuplicates: true });
 
-  // Close every stage in order, but keep the rosters the night actually had.
-  for (const [index, spec] of STAGES.entries()) {
-    const roundId = structure.roundIds[index];
-    const codes = spec.categories.map((category) => category.code);
-    const rosterNos = rosters.get(codes[0])!;
-    for (const code of codes.slice(1)) {
-      const other = rosters.get(code)!;
-      if (other.size !== rosterNos.size || [...other].some((no) => !rosterNos.has(no))) {
-        throw new Error(`Categories ${codes.join(', ')} were expected to share one field but their old rosters differ`);
-      }
-    }
+  const specs = STAGES.flatMap(stage => stage.categories);
+  const categoryFor = new Map(specs.map((spec, index) => [spec.code, structure.categoryIds[index]]));
+  for (const spec of specs) {
+    const roundId = categoryFor.get(spec.code)!;
+    const rosterNos = rosters.get(spec.code)!;
     await prisma.roundEntry.createMany({
-      data: [...rosterNos].map((no) => ({ roundId, candidateId: structure.candidateIds.get(no)! })),
-      skipDuplicates: true,
+      data: [...rosterNos].map(no => ({ roundId, candidateId: structure.candidateIds.get(no)! })),
     });
     const tab = await tabulateRound(roundId);
-    if (tab.standings.length === 0) throw new Error(`No standings for ${spec.name}; the imported ballots are incomplete`);
-    // The next stage's roster is the night's own: the top 20 was partly drawn by lot, and the top 5
-    // followed the organizers' Gown + Deba Teh rule. Neither is a computed cut here.
-    const nextNos = index + 1 < STAGES.length ? rosters.get(STAGES[index + 1].categories[0].code)! : null;
-    const nextIds = nextNos ? new Set([...nextNos].map((no) => structure.candidateIds.get(no)!)) : null;
-    await prisma.$transaction(
-      tab.standings.map((s) =>
-        prisma.roundEntry.update({
-          where: { roundId_candidateId: { roundId, candidateId: s.candidateId } },
-          data: { score: s.score, rank: s.rank, advanced: nextIds ? nextIds.has(s.candidateId) : null },
-        }),
-      ),
-    );
+    if (!tab.complete || tab.standings.length !== rosterNos.size) throw new Error(`Incomplete replay ballots for ${spec.name}`);
+    await prisma.$transaction(tab.standings.map(row => prisma.roundEntry.update({
+      where: { roundId_candidateId: { roundId, candidateId: row.candidateId } },
+      data: { score: row.score, rank: row.rank },
+    })));
     await prisma.round.update({ where: { id: roundId }, data: { status: 'CLOSED' } });
+  }
+
+  const historicalCuts = [
+    { name: 'Historical Top 20', sources: ['101', '102', '103'], targets: ['104'] },
+    { name: 'Historical Top 10', sources: ['104'], targets: ['105', '106'] },
+    { name: 'Historical Top 5', sources: ['105', '106'], targets: ['107'] },
+    { name: 'Historical Top 3', sources: ['107'], targets: ['108'] },
+  ];
+  for (const cut of historicalCuts) {
+    const numbers = rosters.get(cut.targets[0])!;
+    if (cut.targets.some(code => [...rosters.get(code)!].some(no => !numbers.has(no)) || rosters.get(code)!.size !== numbers.size))
+      throw new Error(`The destinations for ${cut.name} have different historical fields.`);
+    const targetIds = cut.targets.map(code => categoryFor.get(code)!);
+    const candidates = await prisma.candidate.findMany({
+      where: { eventId: structure.eventId, number: { in: [...numbers] } },
+      orderBy: { number: 'asc' }, select: { id: true, name: true, number: true },
+    });
+    const saved = await prisma.advancementCut.create({ data: {
+      eventId: structure.eventId, name: cut.name, method: 'MANUAL', sourceIds: cut.sources.map(code => categoryFor.get(code)!),
+      weights: [], includeTies: false, actor: 'Historical replay',
+      roster: candidates.map(candidate => ({ ...candidate, score: null, rank: null })),
+      destinations: cut.targets.map(code => ({ id: categoryFor.get(code)!, name: specs.find(spec => spec.code === code)!.name })),
+    } });
+    await prisma.round.updateMany({ where: { id: { in: targetIds } }, data: { fieldCutId: saved.id } });
   }
   await prisma.event.update({ where: { id: structure.eventId }, data: { status: 'CLOSED' } });
 

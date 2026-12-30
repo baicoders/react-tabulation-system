@@ -1,3 +1,4 @@
+import { CategoryActionError, lockEvent } from '../lib/category-lifecycle';
 import { Router } from 'express';
 import { z } from 'zod';
 import { deleteCandidatePicture } from '../lib/images';
@@ -40,25 +41,28 @@ eventsRouter.get('/:id', async (req, res) => {
 });
 
 eventsRouter.post('/', async (req, res) => {
-  const data = eventSchema.parse(req.body);
-  res.status(201).json(await prisma.event.create({ data: { ...data, explicitCuts: true } }));
+  const data = eventSchema.omit({ status: true }).parse(req.body);
+  res.status(201).json(await prisma.event.create({ data: data }));
 });
 
 eventsRouter.patch('/:id', async (req, res) => {
   const data = eventSchema.partial().parse(req.body);
   const eventId = idParam.parse(req.params.id);
-  // Judges log in to the one live event, so only one can be live at a time.
-  if (data.status === 'ACTIVE') {
-    const live = await prisma.event.findFirst({ where: { status: 'ACTIVE', id: { not: eventId } } });
-    if (live) return res.status(409).json({ error: `${live.name} is live. Finish it before making another event live.` });
-  }
-  if (data.testingMode === false && await prisma.event.count({
-    where: { id: eventId, explicitCuts: true, testingMode: true, rounds: { some: { status: 'CLOSED', OR: [
-      { categories: { some: { criteria: { some: { scores: { some: { isTest: true } } } } } } },
-      { pairs: { some: { votes: { some: { isTest: true } } } } },
-    ] } } },
-  })) return res.status(409).json({ error: 'Finalized results contain rehearsal ballots. Use a separate event for official scoring.' });
-  const updated = await prisma.event.update({ where: { id: eventId }, data });
+  const updated = await prisma.$transaction(async tx => {
+    if (data.status === 'ACTIVE') await tx.$queryRaw`SELECT pg_advisory_xact_lock(832691, 1)::text`;
+    const event = await lockEvent(tx, eventId);
+    if (data.status === 'ACTIVE') {
+      const live = await tx.event.findFirst({ where: { status: 'ACTIVE', id: { not: eventId } } });
+      if (live) throw new CategoryActionError(`${live.name} is live. Finish it before making another event live.`);
+    }
+    if (data.testingMode !== undefined && data.testingMode !== event.testingMode) {
+      if (await tx.round.count({ where: { eventId, status: { not: 'PENDING' } } }))
+        throw new CategoryActionError('Set testing mode before opening categories. Use a separate event for official scoring.');
+    }
+    if (data.status && data.status !== 'ACTIVE' && await tx.round.count({ where: { eventId, status: 'OPEN' } }))
+      throw new CategoryActionError('Finalize the open categories before taking this event offline.');
+    return tx.event.update({ where: { id: eventId }, data });
+  });
   publish(eventId, { type: 'event' });
   res.json(updated);
 });

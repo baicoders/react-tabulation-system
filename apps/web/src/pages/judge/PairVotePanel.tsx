@@ -48,7 +48,7 @@ export function PairVotePanel({ round, onChange }: { round: PairRound; onChange:
   async function submit() {
     if (!confirm(`Submit your ${round.pairs.length} votes in ${round.name}? They lock, and only the tabulator can let you change them.`)) return;
     try {
-      await api(`/judge/rounds/${round.id}/submit-votes`, { method: 'POST' });
+      await api(`/judge/categories/${round.id}/submit-votes`, { method: 'POST' });
       onChange();
     } catch (err) {
       setStatus({ kind: 'error', message: err instanceof Error ? err.message : 'Could not submit' });

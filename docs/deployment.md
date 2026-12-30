@@ -22,45 +22,26 @@ The containers use `restart: unless-stopped`, so they also come back on their ow
 
 The whole night is three steps: **judges input scores, the system calculates, the admin shows the report.** Deductions are not entered in the system; the organizers handle them on paper.
 
-### The day before: set up
+### The day before
 
-- [ ] Create the event (date, venue).
-- [ ] Once per install, **Settings**: the system name, the school's full name, its seal (a square PNG with a transparent background prints best) and its colour. Print one report to check the letterhead.
-- [ ] Groups: for example House and Level.
-- [ ] Candidates: Import, then Download template, fill it in, import it, then the photo ZIP. Check the count and the photos.
-- [ ] Rounds in order with their Top N, and each round's criteria. Every round must show "Weights add up to 100%".
-- [ ] Judges with their passwords. On the Judges screen no round may show "None".
-- [ ] On the event overview, press **Go live** so judges can log in.
+- Configure the school branding, create the official event, add candidates and import photos.
+- Set up each category's criteria, candidate roster, and assigned judges. Mark finalists' categories as waiting for an advancement cut.
+- Print a sample category report and verify judge login from a scoring device.
 
-### One hour before: rehearse
+### Rehearsal
 
-- [ ] **Turn on testing mode** and **Open** the first round.
-- [ ] Each judge logs in on their own PC and presses Shift + J, then Submit.
-- [ ] Check that progress and standings show on the overview.
-- [ ] Press **Start over**, then **Turn off testing mode**. The "Testing mode on" badge must be gone.
-- [ ] Take a backup (see Backups below).
+Create a separate event with testing mode enabled. Open two categories, have judges submit and switch ballots, and verify live standings. For events with advancement, rehearse a cut and confirm the destination roster before opening it. Finish the rehearsal and make the official event live.
 
-### During the show: each round
+### During the show
 
-- [ ] **Open** the round when its segment starts. For a pair-vote round (Deba Teh), set the pairs first.
-- [ ] Wait until every judge shows "Submitted".
-- [ ] **Close** the round. If candidates tie at the cut, the screen asks whether all of them go on.
-- [ ] Announce who goes on from the standings or the round report.
+- Open each category when judging starts. Set pairs for pair voting.
+- Confirm assigned judges have submitted, then finalize the category. Other categories can continue scoring.
+- Apply a previewed cut when candidates advance. Use Cut history to verify the field or correct it before a destination opens.
+- Print the category results and any organizer-requested combined standings. Export the results before finishing the event.
 
-### After the final round
+### Corrections
 
-- [ ] Reports, Overall ranking: check it says "Final", then **Print** for the judges to sign.
-- [ ] **Download Excel** of the overall ranking and each round.
-- [ ] Press **Finish event**, then take a last backup and copy out the photos.
-
-### If something goes wrong
-
-| Problem | What to do |
-| --- | --- |
-| A judge's PC freezes | Scores are saved every half second. Log in on any other PC and carry on |
-| A judge typed a wrong score and already submitted | On the overview, press **Allow changes** under their name; they fix it and submit again |
-| A round was closed too early | **Reopen** it, as long as the next round has not started |
-| The server PC restarts | The app comes back by itself once Docker is running |
+Unlock a submitted ballot in an open category to let its judge correct it. Reopen a finalized category after voiding any dependent cuts, provided their destinations have never opened. Cut history preserves the original selection and correction reason.
 
 ## Backups
 
@@ -89,6 +70,8 @@ docker compose cp api:/app/apps/api/uploads ./backups/uploads
 ```
 
 ## Updating
+
+For the category-first release, use a fresh database and keep the old database with its matching application version. The migration refuses existing staged data.
 
 ```bash
 git pull

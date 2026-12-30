@@ -29,7 +29,7 @@ interface SheetCategory {
 }
 
 interface Sheet {
-  event: { id: number; name: string; testingMode: boolean; explicitCuts: boolean };
+  event: { id: number; name: string; testingMode: boolean };
   judge: { id: number; name: string };
   categories?: SheetCategory[];
   rounds: { id: number; name: string; entries: number; categories: SheetCategory[] }[];
@@ -371,7 +371,7 @@ export function ScoreSheetPage() {
           {sheet.data && categories.length === 0 && !pairRounds.length && (
             <div className="title-row">
               <div>
-                <h1>{sheet.data.notScoring.length ? `You are not scoring ${sheet.data.notScoring.join(' or ')}` : sheet.data.event.explicitCuts ? 'No category is open' : 'No round is open'}</h1>
+                <h1>{sheet.data.notScoring.length ? `You are not scoring ${sheet.data.notScoring.join(' or ')}` : 'No category is open'}</h1>
                 <p className="sub">{sheet.data.notScoring.length ? 'The tabulator set the other judges to score it. Check again when the next round opens.' : 'Check again when the tabulator opens your next ballot.'}</p>
               </div>
               <div className="actions">

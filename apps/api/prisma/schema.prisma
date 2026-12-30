@@ -53,7 +53,6 @@ model Event {
   date        DateTime?
   venue       String?
   status      EventStatus @default(DRAFT)
-  explicitCuts Boolean @default(false)
   cuts        AdvancementCut[]
   testingMode Boolean     @default(false)
   createdAt   DateTime    @default(now())
@@ -113,6 +112,12 @@ model CandidateGroupValue {
   @@id([candidateId, groupValueId])
 }
 
+enum RosterMode {
+  ALL
+  SELECTED
+  CUT
+}
+
 model Round {
   id              Int          @id @default(autoincrement())
   eventId         Int
@@ -129,6 +134,7 @@ model Round {
   event           Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
   categories      Category[]
   entries         RoundEntry[]
+  rosterMode      RosterMode @default(ALL)
   fieldCutId      Int?
   fieldCut        AdvancementCut? @relation(fields: [fieldCutId], references: [id], onDelete: SetNull)
   pairs           Pair[]
@@ -151,7 +157,7 @@ model RoundEntry {
 }
 
 model Category {
-  id       Int             @id @default(autoincrement())
+  id       Int             @id
   roundId  Int
   name     String
   // Percent of the round, 0 to 100. Null means equal weights.
@@ -277,6 +283,10 @@ model AdvancementCut {
   weights      Decimal[] @db.Decimal(12,4)
   count        Int?
   includeTies  Boolean
+  actor        String
+  correctionReason String?
+  voidedAt     DateTime?
+  replacesId   Int?
   roster       Json
   destinations Json
   targets      Round[]

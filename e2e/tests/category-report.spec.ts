@@ -15,9 +15,9 @@ test('category report loads, switches filters, refreshes, and retries errors', a
     if (url.pathname === '/api/branding') return json({ appName: 'Tally', organization: null, logoUrl: null, brandColor: null, liveEvent: null });
     if (url.pathname === '/api/events') return json([event]);
     if (url.pathname === '/api/events/4') return json(event);
-    if (url.pathname === '/api/events/4/rounds') return json([round]);
+    if (url.pathname === '/api/events/4/categories') return json(categories.map(c => ({ ...c, kind: 'SCORED', status: 'CLOSED', entries: 2 })));
     if (url.pathname === '/api/events/4/judges') return json([{ id: 1, name: 'Judge One' }]);
-    if (url.pathname === '/api/events/4/reports/combined-categories') return json({ categories: [{ id: 10, name: 'Production', roundName: 'Opening', weight: 1 }, { id: 20, name: 'Costume', roundName: 'Opening', weight: 1 }], rows: [{ candidate: { id: 1, number: 1, name: 'Candidate One', thumbUrl: null, groups: [] }, values: [8, 9], total: 17, percentage: 85, rank: 1 }] });
+    if (url.pathname === '/api/events/4/reports/combined-categories') return json({ groupValueId: null, categories: [{ id: 10, name: 'Production', roundName: 'Opening', weight: 1 }, { id: 20, name: 'Costume', roundName: 'Opening', weight: 1 }], rows: [{ candidate: { id: 1, number: 1, name: 'Candidate One', thumbUrl: null, groups: [] }, values: [8, 9], total: 17, percentage: 85, rank: 1 }] });
     const match = url.pathname.match(/^\/api\/categories\/(\d+)\/report$/);
     if (match) {
       if (fail) return json({ error: 'Unavailable' }, 503);
@@ -48,8 +48,8 @@ test('category report loads, switches filters, refreshes, and retries errors', a
   await expect(page.getByText('Candidate One')).toBeVisible();
   await page.getByRole('tab', { name: 'Combined categories' }).click();
   await expect(page).toHaveTitle('Tally | Reports - Combined Categories');
-  await page.getByLabel('Production (Opening)').check();
-  await page.getByLabel('Costume (Opening)').check();
+  await page.getByLabel('Production').check();
+  await page.getByLabel('Costume').check();
   await expect(page.getByLabel('Production multiplier')).toHaveCount(0);
   await page.getByRole('button', { name: 'Calculate' }).click();
   await expect(page.getByText('17.00', { exact: true })).toBeVisible();

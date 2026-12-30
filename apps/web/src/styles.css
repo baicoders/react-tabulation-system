@@ -496,3 +496,10 @@ h1, h2, .report-title { text-wrap: balance; }
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   margin: 12px 0 20px;
 }
+.overview-category-selector { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.overview-category-selector .btn { flex-wrap: wrap; justify-content: flex-start; gap: 2px 8px; max-width: 100%; min-height: 40px; height: auto; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.overview-category-selector .btn[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-pale); }
+.overview-category-details { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 12px; }
+.overview-category-details > div { flex: 1 1 11rem; min-width: 0; overflow-wrap: anywhere; }
+.overview-category-details > div:first-child { flex: 2 1 19rem; }
+.overview-category-standings { max-height: 20rem; margin-top: 8px; overflow: auto; }

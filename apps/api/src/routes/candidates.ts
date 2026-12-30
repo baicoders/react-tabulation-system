@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
+import { CategoryActionError, lockEvent } from '../lib/category-lifecycle';
 import { prisma } from '../lib/prisma';
 import { deleteCandidatePicture, pictureUrls, saveCandidatePicture } from '../lib/images';
 import { MAX_PHOTO_MB, imageUpload as upload } from '../lib/upload';
@@ -92,9 +93,15 @@ candidatesRouter.patch('/candidates/:id', requireRole('admin'), async (req, res)
 });
 
 candidatesRouter.delete('/candidates/:id', requireRole('admin'), async (req, res) => {
-  if (await prisma.candidate.count({ where: { id: id.parse(req.params.id), event: { explicitCuts: true }, roundEntries: { some: {} } } }))
-    return res.status(409).json({ error: 'This candidate is on a recorded category roster.' });
-  const deleted = await prisma.candidate.delete({ where: { id: id.parse(req.params.id) } });
+  const candidateId = id.parse(req.params.id);
+  const candidate = await prisma.candidate.findUnique({ where: { id: candidateId }, select: { eventId: true } });
+  if (!candidate) throw new CategoryActionError('Candidate not found.', 404);
+  const deleted = await prisma.$transaction(async tx => {
+    await lockEvent(tx, candidate.eventId);
+    if (await tx.roundEntry.count({ where: { candidateId } }))
+      throw new CategoryActionError('This candidate is on a recorded category roster.');
+    return tx.candidate.delete({ where: { id: candidateId } });
+  });
   await deleteCandidatePicture(deleted.picturePath);
   res.status(204).end();
 });

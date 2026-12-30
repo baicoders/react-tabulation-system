@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
 
-test('a stage without an automatic cut is not described as the final round', async ({ page }) => {
+test('a category awaiting a cut cannot open until its roster is set', async ({ page }) => {
   const round = { id: 1, name: 'Opening', order: 1, kind: 'SCORED', status: 'PENDING', advanceCount: null, carryOverWeight: null, dropExtremes: false, tieBreak: 'SHARED_RANK', categories: [], _count: { entries: 1 } };
-  const event = { id: 4, name: 'Review event', date: null, venue: null, status: 'DRAFT', testingMode: false, _count: { candidates: 1, judges: 1, rounds: 1 }, rounds: [round], groups: [] };
+  const event = { id: 4, name: 'Review event', date: null, venue: null, status: 'ACTIVE', testingMode: false, _count: { candidates: 1, judges: 1, rounds: 1 }, rounds: [round], groups: [] };
   await page.addInitScript(() => localStorage.setItem('tabulation.token', 'mock-token'));
   await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -11,11 +11,11 @@ test('a stage without an automatic cut is not described as the final round', asy
     if (path === '/api/branding') return json({ appName: 'Tally', organization: null, logoUrl: null, brandColor: null, liveEvent: null });
     if (path === '/api/events') return json([event]);
     if (path === '/api/events/4') return json(event);
-    if (path === '/api/events/4/rounds') return json([round]);
+    if (path === '/api/events/4/categories') return json([{ ...round, eventId: 4, rosterMode: 'CUT', candidateIds: [], judgeIds: [], entries: 0, fieldCut: null, criteria: [] }]);
     return route.abort();
   });
-  await page.goto('/admin/events/4/rounds');
+  await page.goto('/admin/events/4');
   const panel = page.locator('article.panel').filter({ hasText: 'Opening' });
-  await expect(panel).toContainText('No automatic cut');
-  await expect(panel).not.toContainText('Final round');
+  await expect(panel).toContainText('Waiting for a cut');
+  await expect(panel.getByRole('button', { name: 'Open Opening' })).toBeDisabled();
 });

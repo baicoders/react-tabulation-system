@@ -1,3 +1,5 @@
+import type { Prisma } from '@prisma/client';
+import { CategoryActionError, lockEvent } from '../lib/category-lifecycle';
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
@@ -53,109 +55,59 @@ setupRouter.delete('/group-values/:id', async (req, res) => {
   res.status(204).end();
 });
 
-// Rounds ---------------------------------------------------------------
+async function pendingScoredCategory(tx: Prisma.TransactionClient, categoryId: number) {
+  const category = await tx.category.findUnique({ where: { id: categoryId }, include: { round: true } });
+  if (!category) throw new CategoryActionError('Category not found.', 404);
+  await lockEvent(tx, category.round.eventId);
+  const { status, kind } = await tx.round.findUniqueOrThrow({ where: { id: categoryId } });
+  if (status !== 'PENDING' || kind !== 'SCORED') throw new CategoryActionError('Change criteria only while a scored category is pending.');
+  return category.round.eventId;
+}
 
-const roundBody = z.object({
-  name,
-  kind: z.enum(['SCORED', 'PAIR_VOTE']).default('SCORED'),
-  advanceCount: z.number().int().positive().nullable().default(null),
-  carryOverWeight: z.number().min(0).max(1).nullable().default(null),
-  dropExtremes: z.boolean().default(false),
-  tieBreak: z.enum(['SHARED_RANK', 'CATEGORY_SCORE', 'FIRST_PLACE_COUNT', 'ADMIN_DECIDES']).default('SHARED_RANK'),
-}).strict();
-
-setupRouter.get('/events/:eventId/rounds', async (req, res) => {
-  const rounds = await prisma.round.findMany({
-    where: { eventId: id.parse(req.params.eventId) },
-    orderBy: { order: 'asc' },
-    include: {
-      _count: { select: { entries: true } },
-      categories: { orderBy: { order: 'asc' }, include: { criteria: { orderBy: { order: 'asc' } } } },
-    },
-  });
-  res.json(rounds);
-});
-
-setupRouter.post('/events/:eventId/rounds', async (req, res) => {
-  const eventId = id.parse(req.params.eventId);
-  const event = await prisma.event.findUniqueOrThrow({ where: { id: eventId } });
-  if (event.explicitCuts) return res.status(409).json({ error: 'Add an event category directly.' });
-  const data = roundBody.parse(req.body);
-  const last = await prisma.round.aggregate({ where: { eventId }, _max: { order: true } });
-  const round = await prisma.round.create({ data: { ...data, eventId, order: (last._max.order ?? 0) + 1 } });
-  res.status(201).json(round);
-});
-
-setupRouter.patch('/rounds/:id', async (req, res) => {
-  const parsed = roundBody.partial().parse(req.body);
-  const data = Object.fromEntries(Object.entries(parsed).filter(([key]) => Object.hasOwn(req.body, key))) as typeof parsed;
-  res.json(await prisma.round.update({ where: { id: id.parse(req.params.id) }, data }));
-});
-
-setupRouter.delete('/rounds/:id', async (req, res) => {
-  await prisma.round.delete({ where: { id: id.parse(req.params.id) } });
-  res.status(204).end();
-});
-
-// Native categories have one rubric. Protect it and its finalized scoring rules.
-setupRouter.use('/categories/:id', async (req, res, next) => {
-  if (req.method === 'GET') return next();
-  const category = await prisma.category.findUnique({ where: { id: id.parse(req.params.id) }, include: { round: { include: { event: true } } } });
-  if (!category?.round.event.explicitCuts) return next();
-  if (req.path === '/criteria' && category.round.kind === 'SCORED' && category.round.status === 'PENDING') return next();
-  return res.status(409).json({ error: 'Change criteria only while a scored category is pending.' });
-});
-setupRouter.use('/criteria/:id', async (req, res, next) => {
-  const criterion = await prisma.criterion.findUnique({ where: { id: id.parse(req.params.id) }, include: { category: { include: { round: { include: { event: true } } } } } });
-  if (criterion?.category.round.event.explicitCuts && criterion.category.round.status !== 'PENDING') return res.status(409).json({ error: 'This category has started. Its criteria are fixed.' });
-  next();
-});
-
-// Categories and criteria ------------------------------------------------
-
-setupRouter.post('/rounds/:id/categories', async (req, res) => {
-  const roundId = id.parse(req.params.id);
-  const body = z.object({ name, weight: percent.default(null) }).parse(req.body);
-  const last = await prisma.category.aggregate({ where: { roundId }, _max: { order: true } });
-  res.status(201).json(await prisma.category.create({ data: { ...body, roundId, order: (last._max.order ?? -1) + 1 } }));
-});
-
-setupRouter.patch('/categories/:id', async (req, res) => {
-  const body = z.object({ name, weight: percent }).partial().parse(req.body);
-  res.json(await prisma.category.update({ where: { id: id.parse(req.params.id) }, data: body }));
-});
-
-setupRouter.delete('/categories/:id', async (req, res) => {
-  const categoryId = id.parse(req.params.id);
-  const category = await prisma.category.findUnique({ where: { id: categoryId }, select: { round: { select: { eventId: true } } } });
-  if (!category) return res.status(404).json({ error: 'Category not found.' });
-  const deleted = await prisma.category.deleteMany({ where: { id: categoryId, round: { status: 'PENDING' }, criteria: { none: { scores: { some: {} } } } } });
-  if (deleted.count === 0) return res.status(409).json({ error: 'Only categories in a not-started round with no scores can be deleted.' });
-  publish(category.round.eventId, { type: 'round' });
-  res.status(204).end();
-});
-
-const criterionBody = z
-  .object({ name, minPoints: z.number().min(0), maxPoints: z.number().positive(), weight: percent.default(null) })
-  .refine((c) => c.maxPoints > c.minPoints, { message: 'Max points must be above min points', path: ['maxPoints'] });
+const criterionFields = z.object({ name, minPoints: z.number().min(0), maxPoints: z.number().positive(), weight: percent.default(null) });
+const criterionBody = criterionFields.refine(c => c.maxPoints > c.minPoints, 'Max points must be above min points');
 
 setupRouter.post('/categories/:id/criteria', async (req, res) => {
   const categoryId = id.parse(req.params.id);
   const body = criterionBody.parse(req.body);
-  const count = await prisma.criterion.count({ where: { categoryId } });
-  res.status(201).json(await prisma.criterion.create({ data: { ...body, categoryId, order: count } }));
+  const { eventId, criterion } = await prisma.$transaction(async tx => {
+    const eventId = await pendingScoredCategory(tx, categoryId);
+    const last = await tx.criterion.aggregate({ where: { categoryId }, _max: { order: true } });
+    const criterion = await tx.criterion.create({ data: { ...body, categoryId, order: (last._max.order ?? -1) + 1 } });
+    return { eventId, criterion };
+  });
+  publish(eventId, { type: 'round', roundId: categoryId });
+  res.status(201).json(criterion);
 });
 
 setupRouter.patch('/criteria/:id', async (req, res) => {
-  const body = z
-    .object({ name, minPoints: z.number().min(0), maxPoints: z.number().positive(), weight: percent })
-    .partial()
-    .parse(req.body);
-  res.json(await prisma.criterion.update({ where: { id: id.parse(req.params.id) }, data: body }));
+  const criterionId = id.parse(req.params.id);
+  const body = criterionFields.partial().parse(req.body);
+  const { eventId, criterion } = await prisma.$transaction(async tx => {
+    const existing = await tx.criterion.findUnique({ where: { id: criterionId } });
+    if (!existing) throw new CategoryActionError('Criterion not found.', 404);
+    const eventId = await pendingScoredCategory(tx, existing.categoryId);
+    const current = await tx.criterion.findUnique({ where: { id: criterionId } });
+    if (!current) throw new CategoryActionError('Criterion not found.', 404);
+    if ((body.maxPoints ?? Number(current.maxPoints)) <= (body.minPoints ?? Number(current.minPoints)))
+      throw new CategoryActionError('Max points must be above min points.', 400);
+    return { eventId, criterion: await tx.criterion.update({ where: { id: criterionId }, data: body }) };
+  });
+  publish(eventId, { type: 'round', roundId: criterion.categoryId });
+  res.json(criterion);
 });
 
 setupRouter.delete('/criteria/:id', async (req, res) => {
-  await prisma.criterion.delete({ where: { id: id.parse(req.params.id) } });
+  const criterionId = id.parse(req.params.id);
+  const { eventId, categoryId } = await prisma.$transaction(async tx => {
+    const existing = await tx.criterion.findUnique({ where: { id: criterionId } });
+    if (!existing) throw new CategoryActionError('Criterion not found.', 404);
+    const eventId = await pendingScoredCategory(tx, existing.categoryId);
+    if (!(await tx.criterion.deleteMany({ where: { id: criterionId } })).count)
+      throw new CategoryActionError('Criterion not found.', 404);
+    return { eventId, categoryId: existing.categoryId };
+  });
+  publish(eventId, { type: 'round', roundId: categoryId });
   res.status(204).end();
 });
 
@@ -186,17 +138,18 @@ setupRouter.post('/events/:eventId/judges', async (req, res) => {
   const body = z
     .object({ name, password: z.string().min(4, 'Password needs at least 4 characters'), categoryIds: z.array(z.number().int()).default([]) })
     .parse(req.body);
-  const allowed = await prisma.category.count({ where: { id: { in: body.categoryIds }, round: { eventId: id.parse(req.params.eventId), OR: [{ event: { explicitCuts: false }, status: { not: 'CLOSED' } }, { status: 'PENDING' }] } } });
-  if (allowed !== body.categoryIds.length) return res.status(409).json({ error: 'Choose eligible categories in this event.' });
-  const judge = await prisma.judge.create({
-    data: {
-      eventId: id.parse(req.params.eventId),
-      name: body.name,
-      passwordHash: await bcrypt.hash(body.password, 10),
-      categories: { create: body.categoryIds.map((categoryId) => ({ categoryId })) },
-    },
-    select: judgeSelect,
+  const eventId = id.parse(req.params.eventId);
+  const passwordHash = await bcrypt.hash(body.password, 10);
+  const judge = await prisma.$transaction(async tx => {
+    await lockEvent(tx, eventId);
+    const allowed = await tx.category.count({ where: { id: { in: body.categoryIds }, round: { eventId, status: 'PENDING' } } });
+    if (allowed !== body.categoryIds.length) throw new CategoryActionError('Choose eligible categories in this event.');
+    return tx.judge.create({
+      data: { eventId, name: body.name, passwordHash, categories: { create: body.categoryIds.map(categoryId => ({ categoryId })) } },
+      select: judgeSelect,
+    });
   });
+  publish(eventId, { type: 'judges' });
   res.status(201).json(judgeDto(judge));
 });
 
@@ -207,40 +160,42 @@ setupRouter.patch('/judges/:id', async (req, res) => {
     .parse(req.body);
   const judgeId = id.parse(req.params.id);
 
-  if (body.categoryIds) {
-    // Assignments can change while a round is open or not started, but not for a closed round:
-    // that would change who its results came from.
-    const current = await prisma.judge.findUniqueOrThrow({ where: { id: judgeId }, select: { eventId: true, categories: { select: { categoryId: true } } } });
-    const before = new Set(current.categories.map((c) => c.categoryId));
-    const after = new Set(body.categoryIds);
-    const changed = [...new Set([...before, ...after])].filter((cid) => before.has(cid) !== after.has(cid));
-    const touched = await prisma.category.findMany({ where: { id: { in: changed } }, select: { id: true, round: { select: { eventId: true, name: true, status: true, event: { select: { explicitCuts: true } } } } } });
-    if (touched.length !== changed.length || touched.some((c) => c.round.eventId !== current.eventId)) {
-      return res.status(400).json({ error: 'A category is not part of this event' });
+  const existing = await prisma.judge.findUnique({ where: { id: judgeId }, select: { eventId: true } });
+  if (!existing) throw new CategoryActionError('Judge not found.', 404);
+  const passwordHash = body.password ? await bcrypt.hash(body.password, 10) : undefined;
+  const judge = await prisma.$transaction(async tx => {
+    await lockEvent(tx, existing.eventId);
+    if (body.categoryIds) {
+      const current = await tx.judgeCategory.findMany({ where: { judgeId } });
+      const before = new Set(current.map(c => c.categoryId));
+      const after = new Set(body.categoryIds);
+      if (after.size !== body.categoryIds.length) throw new CategoryActionError('Choose each category once.', 400);
+      const changed = [...new Set([...before, ...after])].filter(categoryId => before.has(categoryId) !== after.has(categoryId));
+      const eligible = await tx.category.count({ where: { id: { in: changed }, round: { eventId: existing.eventId, status: 'PENDING' } } });
+      if (eligible !== changed.length) throw new CategoryActionError('Assignments are fixed after a category opens. Choose categories from this event.');
     }
-    if (touched.some(c => c.round.event.explicitCuts && c.round.status !== 'PENDING')) return res.status(409).json({ error: 'Assignments are fixed after a category opens.' });
-    const closed = touched.find((c) => c.round.status === 'CLOSED');
-    if (closed) return res.status(409).json({ error: `${closed.round.name} is closed, so who judged it cannot change` });
-  }
-
-  const judge = await prisma.judge.update({
-    where: { id: judgeId },
-    data: {
-      ...(body.name ? { name: body.name } : {}),
-      ...(body.password ? { passwordHash: await bcrypt.hash(body.password, 10) } : {}),
-      ...(body.categoryIds
-        ? { categories: { deleteMany: {}, create: body.categoryIds.map((categoryId) => ({ categoryId })) } }
-        : {}),
-    },
-    select: judgeSelect,
+    return tx.judge.update({
+      where: { id: judgeId },
+      data: { name: body.name, passwordHash,
+        ...(body.categoryIds ? { categories: { deleteMany: {}, create: body.categoryIds.map(categoryId => ({ categoryId })) } } : {}),
+      },
+      select: judgeSelect,
+    });
   });
   publish(judge.eventId, { type: 'judges' });
   res.json(judgeDto(judge));
 });
 
 setupRouter.delete('/judges/:id', async (req, res) => {
-  if (await prisma.judge.count({ where: { id: id.parse(req.params.id), event: { explicitCuts: true }, categories: { some: { category: { round: { status: { not: 'PENDING' } } } } } } }))
-    return res.status(409).json({ error: 'This judge is assigned to a started category.' });
-  await prisma.judge.delete({ where: { id: id.parse(req.params.id) } });
+  const judgeId = id.parse(req.params.id);
+  const judge = await prisma.judge.findUnique({ where: { id: judgeId }, select: { eventId: true } });
+  if (!judge) throw new CategoryActionError('Judge not found.', 404);
+  await prisma.$transaction(async tx => {
+    await lockEvent(tx, judge.eventId);
+    if (await tx.judgeCategory.count({ where: { judgeId, category: { round: { status: { not: 'PENDING' } } } } }))
+      throw new CategoryActionError('This judge is assigned to a started category.');
+    await tx.judge.delete({ where: { id: judgeId } });
+  });
+  publish(judge.eventId, { type: 'judges' });
   res.status(204).end();
 });
