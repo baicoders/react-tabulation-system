@@ -27,12 +27,15 @@ export function categoryWeightError(weights: (number | null)[]): string | null {
 export function categoryResults(input: {
   candidateIds: number[];
   activeCandidateIds: number[];
+  visibleCandidateIds?: number[];
   judgeIds: number[];
   criteria: CategoryCriterion[];
   scores: CategoryScore[];
   dropExtremes?: boolean;
 }) {
-  const { candidateIds, judgeIds, criteria } = input;
+  const { judgeIds, criteria } = input;
+  const eligible = new Set(input.activeCandidateIds);
+  const candidateIds = input.candidateIds.filter(id => eligible.has(id));
   const candidateSet = new Set(candidateIds);
   const judgeSet = new Set(judgeIds);
   const criterionSet = new Set(criteria.map((c) => c.id));
@@ -56,12 +59,12 @@ export function categoryResults(input: {
     }
   }
   const averages = averageScores(totals, { dropExtremes: input.dropExtremes });
-  const active = new Set(input.activeCandidateIds);
+  const visible = new Set(input.visibleCandidateIds ?? candidateIds);
   return {
     submittedJudgeIds,
-    complete: judgeIds.length > 0 && submittedJudgeIds.length === judgeIds.length,
+    complete: judgeIds.length > 0 && criteria.length > 0 && (candidateIds.length === 0 || submittedJudgeIds.length === judgeIds.length),
     scores: averages,
-    ranking: assignRanks(averages.filter((s) => active.has(s.candidateId)), 'desc'),
+    ranking: assignRanks(averages.filter((s) => visible.has(s.candidateId)), 'desc'),
   };
 }
 

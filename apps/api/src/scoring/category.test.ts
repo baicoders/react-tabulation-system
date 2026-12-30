@@ -25,12 +25,12 @@ test('category ranking compares unrounded values and excludes withdrawn candidat
     scores: [
       { judgeId: 1, candidateId: 1, criterionId: 1, points: 866.64, status: 'SUBMITTED' },
       { judgeId: 1, candidateId: 2, criterionId: 1, points: 866.65, status: 'SUBMITTED' },
-      { judgeId: 1, candidateId: 3, criterionId: 1, points: 999, status: 'SUBMITTED' },
+      { judgeId: 1, candidateId: 3, criterionId: 1, points: 999, status: 'DRAFT' },
     ],
   });
   assert.equal(result.complete, true);
   assert.deepEqual(result.ranking.map((r) => [r.candidateId, r.rank]), [[2, 1], [1, 2]]);
-  assert.equal(result.scores.length, 3);
+  assert.equal(result.scores.length, 2);
 });
 
 test('no judges or no criteria cannot constitute a completed category', () => {
