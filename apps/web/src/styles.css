@@ -503,3 +503,13 @@ h1, h2, .report-title { text-wrap: balance; }
 .overview-category-details > div { flex: 1 1 11rem; min-width: 0; overflow-wrap: anywhere; }
 .overview-category-details > div:first-child { flex: 2 1 19rem; }
 .overview-category-standings { max-height: 20rem; margin-top: 8px; overflow: auto; }
+
+.overview-program { margin: 0; padding: 0; list-style: none; }
+.overview-program-row {
+  width: 100%; padding: 5px 8px; text-align: left; border: 1px solid transparent;
+  border-radius: 4px; background: transparent; color: inherit; font: inherit;
+  cursor: pointer; overflow-wrap: anywhere;
+}
+.overview-program-row[aria-pressed='true'] { background: var(--accent-pale); border-color: var(--accent); }
+.overview-program-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.overview-rail-heading { display: flex; justify-content: space-between; gap: 8px; }

@@ -21,16 +21,45 @@ const includeRubric = {
   fieldCut: { select: { id: true, name: true } }, _count: { select: { entries: true } },
 };
 type CategoryRow = Prisma.RoundGetPayload<{ include: typeof includeRubric }>;
-function categoryDto(row: CategoryRow) {
+const openingMessages = {
+  CUT: 'Apply a cut before opening this category.',
+  JUDGES: 'Assign at least one judge first.',
+  CRITERIA: 'Add a criterion first.',
+  WEIGHTS: 'Set all criterion weights to total 100%, or leave every weight blank.',
+  EMPTY: 'Choose a nonempty field.',
+  ODD: 'Pair voting requires an even number of candidates.',
+} as const;
+
+function openingBlocker(row: CategoryRow, size: number): keyof typeof openingMessages | null {
+  if (row.status !== 'PENDING') return null;
+  if (row.rosterMode === 'CUT' && !row.fieldCutId) return 'CUT';
+  const [rubric] = row.categories;
+  if (!rubric.judges.length) return 'JUDGES';
+  if (row.kind === 'SCORED') {
+    if (!rubric.criteria.length) return 'CRITERIA';
+    const weights = rubric.criteria.map(c => c.weight);
+    if (weights.some(w => w !== null) && (weights.some(w => w === null) ||
+      !weights.reduce<Prisma.Decimal>((sum, w) => sum.plus(w ?? 0), new Prisma.Decimal(0)).equals(100))) return 'WEIGHTS';
+  }
+  if (!size) return 'EMPTY';
+  if (row.kind === 'PAIR_VOTE' && size % 2) return 'ODD';
+  return null;
+}
+
+function categoryDto(row: CategoryRow, eventCandidates: number) {
   const [rubric] = row.categories;
   return { id: row.id, eventId: row.eventId, name: row.name, order: row.order, kind: row.kind, status: row.status,
     rosterMode: row.rosterMode, candidateIds: row.entries.map(e => e.candidateId), criteria: rubric.criteria, judgeIds: rubric.judges.map(j => j.judgeId),
-    fieldCut: row.fieldCut, entries: row._count.entries, dropExtremes: row.dropExtremes };
+    fieldCut: row.fieldCut, openBlocker: openingBlocker(row, row.rosterMode === 'ALL' ? eventCandidates : row._count.entries), entries: row._count.entries, dropExtremes: row.dropExtremes };
 }
 
 eventCategories.get('/events/:eventId/categories', admin, async (req, res) => {
-  const rows = await prisma.round.findMany({ where: { eventId: id.parse(req.params.eventId) }, orderBy: { order: 'asc' }, include: includeRubric });
-  res.json(rows.map(categoryDto));
+  const eventId = id.parse(req.params.eventId);
+  const [rows, count] = await Promise.all([
+    prisma.round.findMany({ where: { eventId }, orderBy: { order: 'asc' }, include: includeRubric }),
+    prisma.candidate.count({ where: { eventId } }),
+  ]);
+  res.json(rows.map(row => categoryDto(row, count)));
 });
 
 eventCategories.post('/events/:eventId/categories', admin, async (req, res) => {
@@ -44,7 +73,7 @@ eventCategories.post('/events/:eventId/categories', admin, async (req, res) => {
     return tx.round.findUniqueOrThrow({ where: { id: category.id }, include: includeRubric });
   });
   publish(eventId, { type: 'round', roundId: row.id });
-  res.status(201).json(categoryDto(row));
+  res.status(201).json(categoryDto(row, await prisma.candidate.count({ where: { eventId } })));
 });
 
 eventCategories.get('/categories/:id/tabulation', admin, async (req, res) => {
@@ -155,21 +184,12 @@ eventCategories.post('/categories/:id/:action(open|close|reopen|unlock|clear-reh
     }
     if (action === 'open') {
       if (row.status !== 'PENDING') throw new CategoryActionError('Only pending categories can open.');
-      const [rubric] = row.categories;
-      if (!rubric.judges.length) throw new CategoryActionError('Assign at least one judge first.');
-      if (row.kind === 'SCORED') {
-        if (!rubric.criteria.length) throw new CategoryActionError('Add a criterion first.');
-        const weights = rubric.criteria.map(c => c.weight);
-        if (weights.some(w => w !== null) && (weights.some(w => w === null) || !weights.reduce<Prisma.Decimal>((s, w) => s.plus(w ?? 0), new Prisma.Decimal(0)).equals(100)))
-          throw new CategoryActionError('Set all criterion weights to total 100%, or leave every weight blank.');
-      }
-      if (row.rosterMode === 'CUT' && !row.fieldCutId) throw new CategoryActionError('Apply a cut before opening this category.');
-      if (row.rosterMode === 'ALL') {
-        const candidates = await tx.candidate.findMany({ where: { eventId }, select: { id: true } });
-        await tx.roundEntry.createMany({ data: candidates.map(c => ({ roundId: categoryId, candidateId: c.id })) });
-      }
-      const size = await tx.roundEntry.count({ where: { roundId: categoryId } });
-      if (!size || (row.kind === 'PAIR_VOTE' && size % 2)) throw new CategoryActionError('Choose a nonempty field. Pair voting requires an even number of candidates.');
+      const candidates = row.rosterMode === 'ALL'
+        ? await tx.candidate.findMany({ where: { eventId }, select: { id: true } })
+        : null;
+      const blocker = openingBlocker(row, candidates?.length ?? row._count.entries);
+      if (blocker) throw new CategoryActionError(openingMessages[blocker]);
+      if (candidates) await tx.roundEntry.createMany({ data: candidates.map(c => ({ roundId: categoryId, candidateId: c.id })) });
     } else if (action === 'reopen') {
       if (row.status !== 'CLOSED') throw new CategoryActionError('Only a finalized category can reopen.');
       if (await tx.advancementCut.count({ where: { eventId, sourceIds: { has: categoryId }, voidedAt: null } }))

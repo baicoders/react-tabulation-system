@@ -15,7 +15,7 @@ test('a category awaiting a cut cannot open until its roster is set', async ({ p
     return route.abort();
   });
   await page.goto('/admin/events/4');
-  const panel = page.locator('article.panel').filter({ hasText: 'Opening' });
+  const panel = page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'Program', exact: true }) });
   await expect(panel).toContainText('Waiting for a cut');
   await expect(panel.getByRole('button', { name: 'Open Opening' })).toBeDisabled();
 });

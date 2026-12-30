@@ -30,7 +30,12 @@ test('categories run independently and a named cut atomically feeds multiple lat
       categories.push(await call(root + '/categories', 'POST', { name, kind, rosterMode: ['Gown', 'Debate'].includes(name) ? 'CUT' : 'ALL' }, admin, 201));
     }
     const [opening, costume, gown, debate] = categories;
+    const blockers = async () => Object.fromEntries((await call(root + '/categories')).map((c: { id: number; openBlocker: string | null }) => [c.id, c.openBlocker]));
+    assert.equal((await blockers())[opening.id], 'JUDGES');
+    assert.equal((await blockers())[gown.id], 'CUT');
+
     const judge = await call(root + '/judges', 'POST', { name: 'Judge', password: 'testing', categoryIds: categories.map(c => c.id) }, admin, 201);
+    assert.equal((await blockers())[opening.id], 'CRITERIA');
     const jt = signToken({ id: judge.id, role: 'judge', name: judge.name, eventId: event.id });
     const cut = { name: 'Top two', sourceIds: [opening.id, costume.id], targetIds: [gown.id, debate.id], count: 2, method: 'RANKED' };
     for (const c of [opening, costume]) {

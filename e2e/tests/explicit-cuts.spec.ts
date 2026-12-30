@@ -39,7 +39,13 @@ test('an admin sets up independent ballots and applies a combined cut from their
     await page.getByRole('link', { name: 'Overview' }).click();
     await page.getByRole('button', { name: 'Go live' }).click();
     await expect(page.getByRole('button', { name: 'Finish event' })).toBeVisible();
-    for (const name of ['Production', 'Costume']) await page.getByRole('button', { name: 'Open ' + name, exact: true }).click();
+    const program = page.locator('.overview-program');
+    const selectCategory = (name: string) => program.getByRole('button', { name: new RegExp('^' + name) }).click();
+    for (const name of ['Production', 'Costume']) {
+      await selectCategory(name);
+      await page.getByRole('button', { name: 'Open ' + name, exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Finalize ' + name, exact: true })).toBeVisible();
+    }
     await loginUi(judgePage, 'judge', 'Test judge', 'test-judge');
     judgePage.on('dialog', dialog => dialog.accept());
     for (const [name, points] of [['Production', [10, 8, 6]], ['Costume', [8, 10]]] as const) {
@@ -49,15 +55,17 @@ test('an admin sets up independent ballots and applies a combined cut from their
       await expect(judgePage.getByRole('tab', { name: new RegExp(name + '.*Submitted') })).toBeVisible();
     }
     for (const name of ['Production', 'Costume']) {
+      await selectCategory(name);
       await page.getByRole('button', { name: 'Finalize ' + name, exact: true }).click();
       await expect(page.getByRole('button', { name: 'Reopen ' + name, exact: true })).toBeVisible();
     }
-    await page.getByRole('link', { name: 'Advancement cuts', exact: true }).first().click();
+    await selectCategory('Final Interview');
+    await page.getByRole('link', { name: 'Prepare cut' }).click();
     await page.getByLabel('Cut name').fill('Top two');
     await page.getByLabel('Production', { exact: true }).check();
     await page.getByLabel('Costume', { exact: true }).check();
     await page.getByLabel('Advance top').fill('2');
-    await page.getByLabel('Final Interview', { exact: true }).check();
+    await expect(page.getByLabel('Final Interview', { exact: true })).toBeChecked();
     await page.getByLabel('Presentation', { exact: true }).check();
     await page.getByRole('button', { name: 'Preview roster' }).click();
     await expect(page.getByRole('row').filter({ hasText: 'Ada' })).toBeVisible();
@@ -66,9 +74,10 @@ test('an admin sets up independent ballots and applies a combined cut from their
     await page.getByRole('button', { name: 'Apply cut' }).click();
     await expect(page.getByRole('heading', { name: 'Top two' })).toBeVisible();
     await page.getByRole('link', { name: 'Overview' }).click();
-    await expect(page.getByText(/2 candidates · Top two/)).toHaveCount(2);
+    await expect(program.getByRole('button', { name: /2 candidates Top two/ })).toHaveCount(2);
     await page.route('**/api/events/*/stream', route => route.abort());
     await page.reload();
+    await selectCategory('Final Interview');
     await expect(page.getByRole('button', { name: 'Open Final Interview' })).toBeVisible();
     expect((await admin.call(root + '/categories')).status).toBe(200);
     const { data: categories } = await admin.call(root + '/categories');

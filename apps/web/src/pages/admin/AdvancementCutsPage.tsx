@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '../../api/client';
 import type { EventCategory } from '../../api/types';
 import { useResource } from '../../hooks/useResource';
@@ -20,7 +21,11 @@ export function AdvancementCutsPage({ eventId }: { eventId: number }) {
   const [method, setMethod] = useState('RANKED');
   const [sources, setSources] = useState<number[]>([]);
   const [weights, setWeights] = useState<Record<number, string>>({});
-  const [targets, setTargets] = useState<number[]>([]);
+  const [params] = useSearchParams();
+  const [targets, setTargets] = useState<number[]>(() => {
+    const target = Number(params.get('target'));
+    return Number.isSafeInteger(target) && target > 0 ? [target] : [];
+  });
   const [selected, setSelected] = useState<number[]>([]);
   const [count, setCount] = useState('5');
   const [replacing, setReplacing] = useState<number | null>(null);

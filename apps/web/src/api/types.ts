@@ -100,6 +100,7 @@ export interface EventCategory {
   entries: number;
   rosterMode: 'ALL' | 'SELECTED' | 'CUT';
   candidateIds: number[];
+  openBlocker: 'CUT' | 'JUDGES' | 'CRITERIA' | 'WEIGHTS' | 'EMPTY' | 'ODD' | null;
   fieldCut: { id: number; name: string } | null;
   dropExtremes: boolean;
 }

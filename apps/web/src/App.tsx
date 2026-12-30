@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { useAuth, type Role } from './auth/AuthContext';
 import { LoginPage } from './pages/LoginPage';
 import { AdvancementCutsPage } from './pages/admin/AdvancementCutsPage';
+import { EventOverviewPage } from './pages/admin/EventOverviewPage';
 import { EventCategoriesPage } from './pages/admin/EventCategoriesPage';
 import { AdminLayout, useAdmin } from './pages/admin/AdminLayout';
 import { CandidatesPage } from './pages/admin/CandidatesPage';
@@ -25,7 +26,7 @@ function RequireRole({ role, children }: { role: Role; children: ReactNode }) {
 function EventWorkspace({ screen }: { screen: 'overview' | 'setup' | 'cuts' }) {
   const { event } = useAdmin();
   if (!event) return <p>Loading event…</p>;
-  return screen === 'cuts' ? <AdvancementCutsPage key={event.id} eventId={event.id} /> : <EventCategoriesPage key={`${event.id}-${screen}`} event={event} overview={screen === 'overview'} />;
+  return screen === 'cuts' ? <AdvancementCutsPage key={event.id} eventId={event.id} /> : screen === 'overview' ? <EventOverviewPage key={event.id} event={event} /> : <EventCategoriesPage key={event.id} event={event} />;
 }
 
 export function App() {

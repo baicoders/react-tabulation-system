@@ -2,7 +2,7 @@
 
 Create the event, add candidates, then use **Categories and criteria** to create the ballots. For each category choose its own criteria, roster and assigned judges. The roster can be all candidates at opening, a manually selected list, or the result of an advancement cut. Make the event live and open categories from Overview. Several categories can run at once, and closing one saves its results without changing another category.
 
-The live Overview shows submitted standings and an assigned judge's progress for each category. Until the category is finalized, results are provisional. Clear rehearsal ballots or unlock an individual submission from the open category. Set testing mode before opening categories and create a separate event for official scoring.
+Overview shows the event program, roster counts, and ballot progress. Select a program row to see its standings or pair outcomes and judge progress. For a category waiting on a cut, **Prepare cut** opens the editor with that destination selected. Until the category is finalized, results are provisional. Clear rehearsal ballots or unlock an individual submission from the open category. Set testing mode before opening categories and create a separate event for official scoring.
 
 ## Advancement
 

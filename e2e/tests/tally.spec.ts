@@ -303,7 +303,7 @@ test('judging: score sheet, live standings and category finalization', async ({ 
   await shot(judge, '15-judge-sheet-typing');
 
   // The admin overview updates by itself, without reloading the page.
-  await expect(production.getByRole('heading', { name: 'Judge progress' })).toBeVisible();
+  await expect(overview.getByRole('heading', { name: 'Judge progress' })).toBeVisible();
   // The shortcut fills the page on screen, so page through the sheet.
   const next = judge.getByRole('button', { name: 'Next page' });
   for (;;) {
@@ -321,13 +321,14 @@ test('judging: score sheet, live standings and category finalization', async ({ 
 
   for (const name of JUDGES.filter((n) => n !== 'Marites Uy')) await judgeScoresOpenRound(await Api.login('judge', name, JUDGE_PASSWORD));
   const close = overview.getByRole('button', { name: 'Finalize Production Number' });
-  await expect(production.getByText('Submitted', { exact: true })).toHaveCount(JUDGES.length);
+  await expect(overview.locator('aside').getByText('Submitted', { exact: true })).toHaveCount(JUDGES.length);
   await expect(close).toBeEnabled();
   expect(await overview.evaluate(() => (window as any).__sameDocument)).toBe(true);
   await shot(overview, '18-overview-all-submitted');
 
   await close.click();
   await expect(overview.getByRole('button', { name: 'Reopen Production Number' })).toBeVisible();
+  await overview.locator('.overview-program').getByRole('button', { name: /^One Minute Speech/ }).click();
   await expect(overview.getByRole('button', { name: 'Open One Minute Speech' })).toBeDisabled();
   await judge.context().close();
   await overview.context().close();
@@ -383,6 +384,7 @@ test('advancement feeds separate categories, including pair voting', async ({ br
   await scoreCategory('Witty Questions');
   await applyCut('Witty Questions', ['Final Question'], 3);
   await scoreCategory('Final Question');
+  await overview.locator('.overview-program').getByRole('button', { name: /^Final Question/ }).click();
   await expect(overview.getByRole('button', { name: 'Reopen Final Question' })).toBeVisible();
   await judge.context().close();
   await overview.context().close();
