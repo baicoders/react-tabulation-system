@@ -49,7 +49,7 @@ export async function tabulateRound(roundId: number, db: Prisma.TransactionClien
   if (round.kind === 'PAIR_VOTE') return tabulatePairRound(roundId, db);
   const [category] = round.categories;
   const criteria = category.criteria;
-  const candidateIds = round.entries.map(entry => entry.candidateId);
+  const candidateIds = round.entries.filter(entry => !entry.isWithdrawn).map(entry => entry.candidateId);
   const judgeIds = category.judges.map(assignment => assignment.judgeId);
   const scores = await db.score.findMany({
     where: { criterionId: { in: criteria.map(c => c.id) }, candidateId: { in: candidateIds },
@@ -88,5 +88,7 @@ export async function tabulateRound(roundId: number, db: Prisma.TransactionClien
     pairs: [] as PairTally[],
     pairTies: [] as number[],
     unpaired: 0,
+    unmatched: [],
+    drawn: false,
   };
 }

@@ -16,13 +16,14 @@ class HttpError extends Error {
   constructor(
     public status: number,
     message: string,
+    readonly withdrawnCandidateIds?: number[],
   ) {
     super(message);
   }
 }
 
 function send(res: Response, err: unknown) {
-  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message, withdrawnCandidateIds: err.withdrawnCandidateIds });
   throw err;
 }
 
@@ -44,7 +45,7 @@ async function categoryForJudge(judgeId: number, eventId: number, categoryId: nu
     where: { id: categoryId },
     include: {
       criteria: { orderBy: { order: 'asc' } },
-      round: { include: { event: { select: { id: true, testingMode: true } }, _count: { select: { entries: true } } } },
+      round: { include: { event: { select: { id: true, testingMode: true } }, _count: { select: { entries: { where: { isWithdrawn: false } } } } } },
       judges: { where: { judgeId } },
     },
   });
@@ -53,8 +54,8 @@ async function categoryForJudge(judgeId: number, eventId: number, categoryId: nu
   return category;
 }
 
-async function submittedCount(judgeId: number, criterionIds: number[], db: BallotDb = prisma) {
-  return db.score.count({ where: { judgeId, criterionId: { in: criterionIds }, status: 'SUBMITTED' } });
+async function submittedCount(judgeId: number, criterionIds: number[], roundId: number, db: BallotDb = prisma) {
+  return db.score.count({ where: { judgeId, criterionId: { in: criterionIds }, status: 'SUBMITTED', candidate: { roundEntries: { some: { roundId, isWithdrawn: false } } } } });
 }
 
 judgeRouter.get('/judge/sheet', async (req, res) => {
@@ -64,7 +65,7 @@ judgeRouter.get('/judge/sheet', async (req, res) => {
     where: { eventId: event.id, status: 'OPEN', kind: 'SCORED' },
     orderBy: { order: 'asc' },
     include: {
-      _count: { select: { entries: true } },
+      _count: { select: { entries: { where: { isWithdrawn: false } } } },
       categories: {
         where: { judges: { some: { judgeId } } },
         orderBy: { order: 'asc' },
@@ -79,9 +80,9 @@ judgeRouter.get('/judge/sheet', async (req, res) => {
     const categories = [];
     for (const c of r.categories) {
       const criterionIds = c.criteria.map((cr) => cr.id);
-      const scored = await prisma.score.count({ where: { judgeId, criterionId: { in: criterionIds }, candidate: { roundEntries: { some: { roundId: r.id } } } } });
+      const scored = await prisma.score.count({ where: { judgeId, criterionId: { in: criterionIds }, candidate: { roundEntries: { some: { roundId: r.id, isWithdrawn: false } } } } });
       const required = criterionIds.length * r._count.entries;
-      const submitted = required > 0 && (await submittedCount(judgeId, criterionIds)) >= required;
+      const submitted = required > 0 && (await submittedCount(judgeId, criterionIds, r.id)) >= required;
       categories.push({
         id: c.id,
         name: c.name,
@@ -101,7 +102,7 @@ judgeRouter.get('/judge/sheet', async (req, res) => {
     where: { eventId: event.id, status: 'OPEN', kind: 'PAIR_VOTE', categories: { some: { judges: { some: { judgeId } } } } },
     orderBy: { order: 'asc' },
     include: {
-      _count: { select: { entries: true } },
+      _count: { select: { entries: { where: { isWithdrawn: false } } } },
       pairs: {
         orderBy: { order: 'asc' },
         include: {
@@ -119,10 +120,10 @@ judgeRouter.get('/judge/sheet', async (req, res) => {
       name: c.name,
       thumbUrl: pictureUrls(c.picturePath).thumbUrl,
     });
-    const pairs = r.pairs.map((p) => ({ id: p.id, a: toCandidate(p.candidateA), b: toCandidate(p.candidateB), myVote: p.votes[0]?.winnerId ?? null }));
-    const voted = pairs.filter((p) => p.myVote !== null).length;
-    const submitted = r.pairs.length > 0 && r.pairs.every((p) => p.votes[0]?.status === 'SUBMITTED');
-    return { id: r.id, name: r.name, kind: 'PAIR_VOTE' as const, entries: r._count.entries, pairs, voted, submitted };
+    const pairs = r.pairs.map((p) => ({ id: p.id, a: toCandidate(p.candidateA), b: toCandidate(p.candidateB), voided: p.voidedAt !== null, myVote: p.votes[0]?.winnerId ?? null }));
+    const voted = pairs.filter((p) => !p.voided && p.myVote !== null).length;
+    const submitted = r.pairsDrawnAt !== null && r.pairs.every((p) => p.voidedAt || p.votes[0]?.status === 'SUBMITTED');
+    return { id: r.id, name: r.name, kind: 'PAIR_VOTE' as const, entries: r._count.entries, pairs, voted, submitted, drawn: r.pairsDrawnAt !== null };
   });
 
   res.json({ event, judge: { id: judgeId, name: req.user!.name }, rounds: result, categories: result.flatMap(r => r.categories), pairRounds: pairRoundsOut, notScoring });
@@ -130,7 +131,7 @@ judgeRouter.get('/judge/sheet', async (req, res) => {
 
 /** The pair-vote round, checked: open, in the judge's event. */
 async function pairRoundForJudge(judgeId: number, eventId: number, roundId: number, db: BallotDb) {
-  const round = await db.round.findUnique({ where: { id: roundId }, include: { event: { select: { testingMode: true } }, categories: { where: { judges: { some: { judgeId } } } }, pairs: true } });
+  const round = await db.round.findUnique({ where: { id: roundId }, include: { event: { select: { testingMode: true } }, categories: { where: { judges: { some: { judgeId } } } }, pairs: { where: { voidedAt: null } } } });
   if (!round || round.eventId !== eventId || round.kind !== 'PAIR_VOTE' || !round.categories.length) throw new HttpError(404, 'This round is not a pair vote in your event');
   if (round.status !== 'OPEN') throw new HttpError(409, `${round.name} is not open for voting`);
   return round;
@@ -144,8 +145,9 @@ judgeRouter.put('/judge/votes', async (req, res) => {
       const pair = await db.pair.findUnique({ where: { id: body.pairId } });
       if (!pair) throw new HttpError(404, 'Pair not found');
       const round = await pairRoundForJudge(judgeId, req.user!.eventId!, pair.roundId, db);
+      if (pair.voidedAt) throw new HttpError(409, 'This pair was voided after a withdrawal.');
       if (body.winnerId !== pair.candidateAId && body.winnerId !== pair.candidateBId) throw new HttpError(400, 'Pick one of the two candidates in this pair');
-      const locked = await db.pairVote.count({ where: { judgeId, status: 'SUBMITTED', pair: { roundId: round.id } } });
+      const locked = await db.pairVote.count({ where: { judgeId, status: 'SUBMITTED', pair: { roundId: round.id, voidedAt: null } } });
       if (locked > 0) throw new HttpError(409, 'You already submitted your votes. Ask the tabulator to let you change them.');
       await db.pairVote.upsert({
         where: { pairId_judgeId: { pairId: pair.id, judgeId } },
@@ -166,10 +168,10 @@ judgeRouter.post('/judge/categories/:roundId/submit-votes', async (req, res) => 
     const judgeId = req.user!.id;
     const { round, voted } = await writeBallot(req.user!.eventId!, judgeId, async db => {
       const round = await pairRoundForJudge(judgeId, req.user!.eventId!, id.parse(req.params.roundId), db);
-      const voted = await db.pairVote.count({ where: { judgeId, pair: { roundId: round.id } } });
-      if (round.pairs.length === 0) throw new HttpError(409, 'The pairs are not set yet');
+      const voted = await db.pairVote.count({ where: { judgeId, pair: { roundId: round.id, voidedAt: null } } });
+      if (!round.pairsDrawnAt) throw new HttpError(409, 'The pairs are not set yet');
       if (voted < round.pairs.length) throw new HttpError(409, `${round.pairs.length - voted} pairs still need your vote`);
-      await db.pairVote.updateMany({ where: { judgeId, pair: { roundId: round.id } }, data: { status: 'SUBMITTED' } });
+      await db.pairVote.updateMany({ where: { judgeId, pair: { roundId: round.id, voidedAt: null } }, data: { status: 'SUBMITTED' } });
       return { round, voted };
     });
     publish(req.user!.eventId!, { type: 'votes', roundId: round.id });
@@ -207,10 +209,11 @@ judgeRouter.get('/judge/categories/:categoryId/candidates', async (req, res) => 
           number: true,
           name: true,
           picturePath: true,
+          roundEntries: { where: { roundId: category.roundId }, select: { isWithdrawn: true } },
           scores: { where: { judgeId: req.user!.id, criterionId: { in: criterionIds } }, select: { criterionId: true, points: true } },
         },
       }),
-      prisma.score.count({ where: { judgeId: req.user!.id, criterionId: { in: criterionIds }, status: 'SUBMITTED' } }),
+      prisma.score.count({ where: { judgeId: req.user!.id, criterionId: { in: criterionIds }, status: 'SUBMITTED', candidate: { roundEntries: { some: { roundId: category.roundId, isWithdrawn: false } } } } }),
     ]);
     res.json({
       items: candidates.map((c) => ({
@@ -218,6 +221,7 @@ judgeRouter.get('/judge/categories/:categoryId/candidates', async (req, res) => 
         number: c.number,
         name: c.name,
         ...pictureUrls(c.picturePath),
+        isWithdrawn: c.roundEntries[0]?.isWithdrawn ?? false,
         scores: Object.fromEntries(c.scores.map((s) => [s.criterionId, Number(s.points)])),
       })),
       total,
@@ -245,11 +249,13 @@ judgeRouter.put('/judge/scores', async (req, res) => {
     const category = await writeBallot(req.user!.eventId!, judgeId, async db => {
       const category = await categoryForJudge(judgeId, req.user!.eventId!, body.categoryId, db);
       const criteria = new Map(category.criteria.map((c) => [c.id, c]));
-      if ((await submittedCount(judgeId, [...criteria.keys()], db)) > 0) throw new HttpError(409, 'You already submitted this category. Ask the tabulator to unlock it.');
+      if ((await submittedCount(judgeId, [...criteria.keys()], category.roundId, db)) > 0) throw new HttpError(409, 'You already submitted this category. Ask the tabulator to unlock it.');
 
       const candidateIds = [...new Set(body.scores.map((s) => s.candidateId))];
-      const inRound = await db.roundEntry.count({ where: { roundId: category.roundId, candidateId: { in: candidateIds } } });
-      if (inRound !== candidateIds.length) throw new HttpError(400, 'Some candidates are not in this round');
+      const entries = await db.roundEntry.findMany({ where: { roundId: category.roundId, candidateId: { in: candidateIds } }, select: { candidateId: true, isWithdrawn: true } });
+      const withdrawnCandidateIds = entries.filter(entry => entry.isWithdrawn).map(entry => entry.candidateId);
+      if (withdrawnCandidateIds.length) throw new HttpError(409, 'A candidate withdrew. Active scores can still be saved.', withdrawnCandidateIds);
+      if (entries.length !== candidateIds.length) throw new HttpError(400, 'Some candidates are not in this round');
 
       for (const s of body.scores) {
         const cr = criteria.get(s.criterionId);
@@ -281,7 +287,7 @@ judgeRouter.post('/judge/categories/:categoryId/submit', async (req, res) => {
     const { category, scored } = await writeBallot(req.user!.eventId!, judgeId, async db => {
       const category = await categoryForJudge(judgeId, req.user!.eventId!, id.parse(req.params.categoryId), db);
       const criterionIds = category.criteria.map((c) => c.id);
-      const where = { judgeId, criterionId: { in: criterionIds }, candidate: { roundEntries: { some: { roundId: category.roundId } } } };
+      const where = { judgeId, criterionId: { in: criterionIds }, candidate: { roundEntries: { some: { roundId: category.roundId, isWithdrawn: false } } } };
       const scored = await db.score.count({ where });
       const required = criterionIds.length * category.round._count.entries;
       if (scored < required) throw new HttpError(409, `${required - scored} scores are still missing`);

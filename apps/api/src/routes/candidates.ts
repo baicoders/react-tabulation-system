@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
 import { CategoryActionError, lockEvent } from '../lib/category-lifecycle';
+import { publish } from '../lib/live';
 import { prisma } from '../lib/prisma';
 import { deleteCandidatePicture, pictureUrls, saveCandidatePicture } from '../lib/images';
 import { MAX_PHOTO_MB, imageUpload as upload } from '../lib/upload';
@@ -26,6 +27,7 @@ const candidateSelect = {
   number: true,
   name: true,
   picturePath: true,
+  isWithdrawn: true,
   groupValues: { select: { groupValue: { select: { id: true, name: true, groupId: true } } } },
 } satisfies Prisma.CandidateSelect;
 
@@ -90,6 +92,48 @@ candidatesRouter.patch('/candidates/:id', requireRole('admin'), async (req, res)
     select: candidateSelect,
   });
   res.json(toDto(updated));
+});
+
+candidatesRouter.post('/candidates/:id/withdrawal', requireRole('admin'), async (req, res) => {
+  const candidateId = id.parse(req.params.id);
+  const change = z.discriminatedUnion('isWithdrawn', [
+    z.object({ isWithdrawn: z.literal(true), reason: z.string().trim().min(1).max(500) }),
+    z.object({ isWithdrawn: z.literal(false) }),
+  ]).parse(req.body);
+  const { eventId } = await prisma.candidate.findUniqueOrThrow({ where: { id: candidateId }, select: { eventId: true } });
+  const result = await prisma.$transaction(async tx => {
+    const event = await lockEvent(tx, eventId);
+    const candidate = await tx.candidate.findUniqueOrThrow({ where: { id: candidateId }, select: candidateSelect });
+    if (candidate.isWithdrawn === change.isWithdrawn) return { candidate, changed: false };
+    if (event.status === 'CLOSED') throw new CategoryActionError('Reopen the event before changing a withdrawal.');
+    const entries = await tx.roundEntry.findMany({
+      where: { candidateId, round: { status: { in: ['PENDING', 'OPEN'] } } },
+      select: { roundId: true, round: { select: { status: true } } },
+    });
+    if (!change.isWithdrawn && entries.some(entry => entry.round.status === 'OPEN'))
+      throw new CategoryActionError('Finalize the candidate’s open categories before reinstating them.');
+    const affectedCategoryIds = entries.map(entry => entry.roundId);
+    const pairs = change.isWithdrawn ? await tx.pair.findMany({
+      where: { roundId: { in: affectedCategoryIds }, round: { status: 'OPEN' }, voidedAt: null,
+        OR: [{ candidateAId: candidateId }, { candidateBId: candidateId }] },
+      select: { id: true },
+    }) : [];
+    const voidedPairIds = pairs.map(pair => pair.id);
+    if (voidedPairIds.length)
+      await tx.pair.updateMany({ where: { id: { in: voidedPairIds } }, data: { voidedAt: new Date() } });
+    await tx.roundEntry.updateMany({
+      where: { candidateId, roundId: { in: affectedCategoryIds } },
+      data: { isWithdrawn: change.isWithdrawn },
+    });
+    const updated = await tx.candidate.update({ where: { id: candidateId }, data: { isWithdrawn: change.isWithdrawn }, select: candidateSelect });
+    await tx.auditLog.create({ data: {
+      eventId, actor: req.user!.name, action: change.isWithdrawn ? 'candidate.withdraw' : 'candidate.reinstate',
+      details: { candidateId, affectedCategoryIds, voidedPairIds, ...(change.isWithdrawn ? { reason: change.reason } : {}) },
+    } });
+    return { candidate: updated, changed: true };
+  });
+  if (result.changed) publish(eventId, { type: 'round' });
+  res.json(toDto(result.candidate));
 });
 
 candidatesRouter.delete('/candidates/:id', requireRole('admin'), async (req, res) => {

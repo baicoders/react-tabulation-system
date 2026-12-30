@@ -1,11 +1,13 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api/client';
-import type { Group } from '../../api/types';
+import type { EventCategory, Group } from '../../api/types';
 import { CandidatePhoto } from '../../components/CandidatePhoto';
 import { ImportCandidates } from './ImportCandidates';
 import { Pagination } from '../../components/Pagination';
 import { useDebounced } from '../../hooks/useDebounced';
+import { useLiveUpdates } from '../../hooks/useLiveUpdates';
+import { useResource } from '../../hooks/useResource';
 import { usePaginated } from '../../hooks/usePaginated';
 import { plural } from '../../lib/format';
 import { useAdmin } from './AdminLayout';
@@ -14,6 +16,7 @@ interface Candidate {
   id: number;
   number: number;
   name: string;
+  isWithdrawn: boolean;
   thumbUrl: string | null;
   photoUrl: string | null;
   groups: { id: number; name: string; groupId: number }[];
@@ -28,6 +31,8 @@ export function CandidatesPage() {
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [withdrawal, setWithdrawal] = useState<Candidate | null>(null);
+  const [withdrawalNotice, setWithdrawalNotice] = useState('');
   const q = useDebounced(search);
 
   // Back to page 1 whenever the filter changes.
@@ -59,6 +64,18 @@ export function CandidatesPage() {
 
   return (
     <section>
+      {withdrawal && <WithdrawalDialog
+        key={`${event.id}:${withdrawal.id}`}
+        eventId={event.id}
+        candidate={withdrawal}
+        onCancel={() => setWithdrawal(null)}
+        onSaved={() => {
+          setWithdrawalNotice(`${withdrawal.name} ${withdrawal.isWithdrawn ? 'reinstated' : 'withdrawn'}.`);
+          setWithdrawal(null);
+          reload();
+          reloadEvent();
+        }}
+      />}
       <div className="title-row">
         <div>
           <h1>Candidates</h1>
@@ -125,6 +142,7 @@ export function CandidatesPage() {
           </span>
         )}
       </div>
+      <div role="status">{withdrawalNotice && <p className="candidate-status">{withdrawalNotice}</p>}</div>
       {(error || message) && <p className="error">{error ?? message}</p>}
 
       <div className="table-wrap">
@@ -138,7 +156,8 @@ export function CandidatesPage() {
                   {g.name}
                 </th>
               ))}
-              <th className="n">Photo</th>
+              <th className="n" scope="col">Photo</th>
+              {event.status !== 'CLOSED' && <th className="n" scope="col">Actions</th>}
             </tr>
           </thead>
           <tbody className={loading ? 'loading' : undefined}>
@@ -150,6 +169,7 @@ export function CandidatesPage() {
                     <CandidatePhoto src={c.thumbUrl} photoUrl={c.photoUrl} name={c.name} size={40} />
                     <span>
                       <span className="name">{c.name}</span>
+                      {c.isWithdrawn && <span className="sub">Withdrawn</span>}
                       {c.groups.length > 0 && <span className="sub phone-only">{c.groups.map((g) => g.name).join(' · ')}</span>}
                     </span>
                   </div>
@@ -165,6 +185,12 @@ export function CandidatesPage() {
                     <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => onUpload(c.id, e.target.files?.[0])} />
                   </label>
                 </td>
+                {event.status !== 'CLOSED' && <td className="n">
+                  <button className="btn" type="button" onClick={() => {
+                    setWithdrawalNotice('');
+                    setWithdrawal(c);
+                  }}>{c.isWithdrawn ? 'Reinstate' : 'Withdraw'}</button>
+                </td>}
               </tr>
             ))}
             {!data &&
@@ -176,6 +202,7 @@ export function CandidatesPage() {
                     <td key={g.id} className="hide-phone"><span className="skeleton" style={{ width: 80, height: 14 }} /></td>
                   ))}
                   <td className="n"><span className="skeleton" style={{ width: 48, height: 14 }} /></td>
+                  {event.status !== 'CLOSED' && <td className="n"><span className="skeleton" style={{ width: 72, height: 14 }} /></td>}
                 </tr>
               ))}
           </tbody>
@@ -197,6 +224,80 @@ export function CandidatesPage() {
       )}
     </section>
   );
+}
+
+function WithdrawalDialog({ eventId, candidate, onCancel, onSaved }: {
+  eventId: number;
+  candidate: Candidate;
+  onCancel: () => void;
+  onSaved: () => void;
+}) {
+  const reinstate = candidate.isWithdrawn;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [reason, setReason] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const categories = useResource<EventCategory[]>(reinstate ? `/events/${eventId}/categories` : null);
+  const blockers = categories.data?.filter(category => category.status === 'OPEN' && category.candidateIds.includes(candidate.id)) ?? [];
+  const checking = reinstate && (categories.loading || (!categories.data && !categories.error));
+  const blocked = reinstate && (checking || Boolean(categories.error) || blockers.length > 0);
+  const title = reinstate ? 'Reinstate candidate' : 'Withdraw candidate';
+  const busyLabel = reinstate ? 'Reinstating…' : 'Withdrawing…';
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+  useLiveUpdates(reinstate ? eventId : null, notice => {
+    if (notice.type === 'round' || notice.type === 'event') categories.reload();
+  });
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (saving || blocked || (!reinstate && !reason.trim())) return;
+    setSaving(true);
+    setError('');
+    try {
+      await api(`/candidates/${candidate.id}/withdrawal`, { method: 'POST',
+        body: JSON.stringify(reinstate ? { isWithdrawn: false } : { isWithdrawn: true, reason }) });
+      onSaved();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not change eligibility.');
+      if (reinstate) categories.reload();
+      setSaving(false);
+    }
+  }
+
+  return <dialog className="withdrawal-dialog" ref={dialog} onCancel={e => {
+    e.preventDefault();
+    if (!saving) onCancel();
+  }} aria-labelledby="withdrawal-title" aria-describedby="withdrawal-description">
+    <form onSubmit={submit}>
+      <header>
+        <h2 id="withdrawal-title">{title}</h2>
+        <p className="withdrawal-candidate">#{candidate.number} · {candidate.name}</p>
+      </header>
+      {reinstate ? <p id="withdrawal-description">This restores eligibility for future selection and for pending categories where the candidate already has a roster spot. Finalized results and applied cuts stay as recorded.</p> : <>
+        <p id="withdrawal-description">This candidate will become ineligible for ongoing and future categories. Finalized results and existing ballots will be preserved.</p>
+        <label className="field">Reason for withdrawal<textarea className="input" required maxLength={500} value={reason} disabled={saving} onChange={e => setReason(e.target.value)} /></label>
+      </>}
+      {checking && <p role="status" className="meta">Checking open categories…</p>}
+      {reinstate && categories.error && !checking && <div role="alert" className="notice">
+        Could not check open categories. <button type="button" className="link-btn" onClick={categories.reload}>Try again</button>
+      </div>}
+      {!checking && !categories.error && blockers.length > 0 && <div role="status" className="notice">
+        <p>Finalize these categories before reinstating {candidate.name}.</p>
+        <ul>{blockers.map(category => <li key={category.id}>{category.name}</li>)}</ul>
+      </div>}
+      {error && <p role="alert" className="error">{error}</p>}
+      <div className="form-actions">
+        <button type="button" className="btn" disabled={saving} onClick={onCancel}>Cancel</button>
+        <button className="btn primary" disabled={saving || blocked || (!reinstate && !reason.trim())}>{saving ? busyLabel : title}</button>
+      </div>
+      <span className="visually-hidden" role="status">{saving ? busyLabel : ''}</span>
+    </form>
+  </dialog>;
 }
 
 function AddCandidateForm({

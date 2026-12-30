@@ -1,0 +1,7 @@
+ALTER TABLE "Candidate" ADD COLUMN "isWithdrawn" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "RoundEntry" ADD COLUMN "isWithdrawn" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "Pair" ADD COLUMN "voidedAt" TIMESTAMP(3);
+ALTER TABLE "Round" ADD COLUMN "pairsDrawnAt" TIMESTAMP(3);
+
+UPDATE "Round" SET "pairsDrawnAt" = CURRENT_TIMESTAMP
+WHERE EXISTS (SELECT 1 FROM "Pair" WHERE "Pair"."roundId" = "Round"."id");

@@ -44,17 +44,18 @@ function openBlocker(category: EventCategory) {
     : null;
 }
 
-function finalizeBlocker(t: Tabulation | null) {
+function finalizeBlocker(t: Tabulation | null, kind: EventCategory['kind']) {
   if (!t) return 'Waiting for ballot progress';
   if (t.pairTies.length) return 'Resolve tied pairs before finalizing';
-  if (t.unpaired) return 'Draw pairs before finalizing';
-  if (!t.complete || t.standings.length !== t.entries) return 'Waiting for assigned judges to submit';
+  if (kind === 'PAIR_VOTE' && !t.drawn) return 'Draw pairs before finalizing';
+  if (!t.complete || (kind === 'SCORED' && t.standings.length !== t.entries)) return 'Waiting for assigned judges to submit';
   return null;
 }
 
 export function EventOverviewPage({ event }: { event: EventDetail }) {
   const { reloadEvent, reloadEvents } = useAdmin();
   const cats = useResource<EventCategory[]>(`/events/${event.id}/categories`);
+  const [correcting, setCorrecting] = useState<number | null>(null);
   const [selection, setSelection] = useState<number | null>(null);
   const [snapshots, setSnapshots] = useState<Record<number, Snapshot>>({});
   const [versions, setVersions] = useState<Record<number, number>>({});
@@ -152,7 +153,7 @@ export function EventOverviewPage({ event }: { event: EventDetail }) {
         {categories.length > 0 && <ol className="ladder overview-program">{categories.map(c => {
           const blocker = openBlocker(c);
           const t = snapshotFor(c)?.data;
-          const status = c.status === 'OPEN' ? (t && !finalizeBlocker(t) ? 'Ready to finalize' : 'Open')
+          const status = c.status === 'OPEN' ? (t && !finalizeBlocker(t, c.kind) ? 'Ready to finalize' : 'Open')
             : c.status === 'CLOSED' ? 'Finalized' : blocker ? blockers[blocker].text : 'Ready to open';
           const size = c.status === 'PENDING' && c.rosterMode === 'ALL' ? event._count.candidates : c.entries;
           return <li key={c.id}>
@@ -160,7 +161,7 @@ export function EventOverviewPage({ event }: { event: EventDetail }) {
               <span className="rung-name">{c.name}<span className="sub">{status}</span></span>
               <span className="rung-track" aria-hidden="true">{blocker === 'CUT' ? <span className="rung-bar roster-unknown" /> : size > 0 && <span className="rung-bar" style={{ display: 'block', width: `${size / maxField * 100}%` }} />}</span>
               <span className="rung-count">{blocker === 'CUT' ? 'Roster pending' : `${size} candidates`}
-                {c.fieldCut && <span className="sub">{c.fieldCut.name}</span>}
+                {c.fieldCut && <span className="sub">{c.fieldCut.name}{c.destinationCorrected && ' · Roster corrected'}</span>}
                 {c.status === 'OPEN' && <span className="sub">{t ? `${t.judges.filter(j => j.done).length}/${c.judgeIds.length} submitted` : 'Loading ballots…'}</span>}
               </span>
             </button>
@@ -176,9 +177,9 @@ export function EventOverviewPage({ event }: { event: EventDetail }) {
         </div>}
         {selected && <>
           <div className="form-actions">
-            {selectedBlocker && <Link className="btn" to={selectedBlocker === 'CUT' ? `cuts?target=${selected.id}` : blockers[selectedBlocker].route}>{blockers[selectedBlocker].label}</Link>}
+            {selected.destinationCorrectionAvailable ? <button className="btn" onClick={() => setCorrecting(selected.id)}>Correct destination roster</button> : selectedBlocker && <Link className="btn" to={selectedBlocker === 'CUT' ? `cuts?target=${selected.id}` : blockers[selectedBlocker].route}>{blockers[selectedBlocker].label}</Link>}
             <button className="btn primary" disabled={busy || event.status !== 'ACTIVE' || !!selectedBlocker ||
-              (selected.status === 'OPEN' && (!!selectedSnapshot?.error || !!finalizeBlocker(selectedSnapshot?.data ?? null)))} onClick={() => {
+              (selected.status === 'OPEN' && (!!selectedSnapshot?.error || !!finalizeBlocker(selectedSnapshot?.data ?? null, selected.kind)))} onClick={() => {
               const action = selected.status === 'PENDING' ? 'open' : selected.status === 'OPEN' ? 'close' : 'reopen';
               if (action === 'open' || confirm(`${action === 'close' ? 'Finalize' : 'Reopen'} ${selected.name}?`)) {
                 setSelection(selected.id);
@@ -188,7 +189,8 @@ export function EventOverviewPage({ event }: { event: EventDetail }) {
           </div>
         {event.status !== 'ACTIVE' && <p className="meta">Make the event live before opening categories.</p>}
         {selectedBlocker && <p className="meta">{blockers[selectedBlocker].text}</p>}
-        {selected.status === 'OPEN' && <p className="meta">{selectedSnapshot?.error ? 'Refresh ballot progress before finalizing' : finalizeBlocker(selectedSnapshot?.data ?? null) ?? 'Ready to finalize'}</p>}
+        {correcting === selected.id && <DestinationCorrection key={selected.id} category={selected} onClose={() => setCorrecting(null)} onSaved={refreshAll} />}
+        {selected.status === 'OPEN' && <p className="meta">{selectedSnapshot?.error ? 'Refresh ballot progress before finalizing' : finalizeBlocker(selectedSnapshot?.data ?? null, selected.kind) ?? 'Ready to finalize'}</p>}
         </>}
       </section>
       {selected && <article className="panel" key={selected.id}>
@@ -259,15 +261,17 @@ function LiveCategory({ category, tab, refresh, eligibleSources }: { category: E
         <h3 className="section-title">{category.kind === 'PAIR_VOTE' ? 'Pair outcomes' : 'Standings'}</h3>
         <p className="muted">{open ? 'Provisional results' : 'Finalized results'}</p>
         {category.kind === 'PAIR_VOTE' ? <>
-          {open && t.pairs.every(p => p.castA + p.castB === 0) && <div className="toolbar">
+          {open && t.pairs.every(p => !p.voided && p.castA + p.castB === 0) && <div className="toolbar">
             <label>Pair draw <select className="input" value={seedSource} onChange={e => setSeedSource(e.target.value)}>
               <option value="">Random</option>{eligibleSources.map(source => <option key={source.id} value={source.id}>Seed by {source.name}</option>)}
             </select></label>
             <button className="btn" disabled={busy} onClick={() => void run(() => api(`/categories/${category.id}/draw-pairs`, {
               method: 'POST', body: JSON.stringify(seedSource ? { method: 'RANKED', sourceCategoryId: Number(seedSource) } : { method: 'RANDOM' }),
-            }))}>{t.pairs.length ? 'Redraw pairs' : 'Draw pairs'}</button>
+            }))}>{t.drawn ? 'Redraw pairs' : 'Draw pairs'}</button>
           </div>}
-          {t.pairs.map(p => <p key={p.id}>{p.a.name} ({p.votesA}) vs {p.b.name} ({p.votesB}) {p.tied ? '· Tied' : p.winnerId ? `· ${p.winnerId === p.a.id ? p.a.name : p.b.name} wins` : ''}</p>)}
+          {t.pairs.map(p => <p key={p.id}>{p.a.name} ({p.votesA}) vs {p.b.name} ({p.votesB}) {p.voided ? '· Voided after withdrawal' : p.tied ? '· Tied' : p.winnerId ? `· ${p.winnerId === p.a.id ? p.a.name : p.b.name} wins` : ''}</p>)}
+          {t.unmatched?.map(candidate => <p key={candidate.id}>{candidate.name} · Unmatched</p>)}
+          {t.drawn && !t.pairs.length && !t.unmatched?.length && <p>No active candidates to pair.</p>}
         </> : t.standings.length ? <>
           <div className="table-wrap overview-category-standings" tabIndex={0} role="region" aria-label={`${category.name} standings`}>
             <table className="category-ranking-table"><thead><tr><th scope="col">Rank</th><th scope="col">No.</th><th scope="col">Candidate</th><th scope="col">Score / 100</th></tr></thead>
@@ -298,4 +302,47 @@ function JudgeProgress({ category, tab, refresh }: { category: EventCategory; ta
 
     </>}
   </>;
+}
+
+interface Correction {
+  fingerprint: string;
+  roster: { candidateId: number; isWithdrawn: boolean }[];
+  candidates: { id: number; number: number; name: string; isWithdrawn: boolean }[];
+}
+
+function DestinationCorrection({ category, onClose, onSaved }: { category: EventCategory; onClose: () => void; onSaved: () => void }) {
+  const path = `/categories/${category.id}/destination-correction`;
+  const { data, error, reload } = useResource<Correction>(path);
+  return <div className="panel">
+    <h3>Correct destination roster</h3>
+    <p className="sub">Changes apply to {category.name} only. The original cut and its other destinations remain in history.</p>
+    {error && <p role="alert" className="error">{error} <button className="btn" onClick={reload}>Reload roster</button></p>}
+    {!data && !error && <p role="status">Loading eligible candidates…</p>}
+    {data && !error && <CorrectionForm key={data.fingerprint} path={path} data={data} onClose={onClose} onSaved={onSaved} reload={reload} />}
+    {(!data || error) && <button className="btn" onClick={onClose}>Cancel</button>}
+  </div>;
+}
+
+function CorrectionForm({ path, data, onClose, onSaved, reload }: {
+  path: string; data: Correction; onClose: () => void; onSaved: () => void; reload: () => void;
+}) {
+  const [ids, setIds] = useState(() => data.roster.filter(entry => !entry.isWithdrawn).map(entry => entry.candidateId));
+  const [reason, setReason] = useState('');
+  const { run, busy, error } = useAction(() => { onSaved(); onClose(); });
+  return <form onSubmit={e => {
+    e.preventDefault();
+    void run(() => api(path, { method: 'PUT', body: JSON.stringify({ candidateIds: ids, fingerprint: data.fingerprint, reason }) }));
+  }}>
+    <fieldset><legend>Destination candidates</legend>
+      {data.candidates.map(candidate => <div key={candidate.id}><label>
+        <input type="checkbox" disabled={candidate.isWithdrawn} checked={ids.includes(candidate.id)}
+          onChange={e => setIds(e.target.checked ? [...ids, candidate.id] : ids.filter(id => id !== candidate.id))} />
+        {' '}#{candidate.number} {candidate.name}{candidate.isWithdrawn && ' · Withdrawn'}
+      </label></div>)}
+    </fieldset>
+    <label className="field">Correction reason<textarea className="input" value={reason} onChange={e => setReason(e.target.value)} maxLength={200} required /></label>
+    {error && <p className="error" role="alert">{error} <button type="button" className="btn" onClick={reload}>Reload roster</button></p>}
+    <div className="form-actions"><button className="btn" type="button" onClick={onClose}>Cancel</button>
+      <button className="btn primary" disabled={busy || !ids.length || !reason.trim()}>Save correction</button></div>
+  </form>;
 }

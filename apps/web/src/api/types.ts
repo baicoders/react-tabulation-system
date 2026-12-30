@@ -100,6 +100,9 @@ export interface EventCategory {
   entries: number;
   rosterMode: 'ALL' | 'SELECTED' | 'CUT';
   candidateIds: number[];
+  withdrawnCandidateIds?: number[];
+  destinationCorrectionAvailable?: boolean;
+  destinationCorrected?: boolean;
   openBlocker: 'CUT' | 'JUDGES' | 'CRITERIA' | 'WEIGHTS' | 'EMPTY' | 'ODD' | null;
   fieldCut: { id: number; name: string } | null;
   dropExtremes: boolean;
@@ -116,6 +119,8 @@ export interface Tabulation {
   pairs: PairTally[];
   pairTies: number[];
   unpaired: number;
+  unmatched?: PairSide[];
+  drawn?: boolean;
 }
 
 interface PairSide {
@@ -135,4 +140,5 @@ interface PairTally {
   votesB: number;
   winnerId: number | null;
   tied: boolean;
+  voided?: boolean;
 }

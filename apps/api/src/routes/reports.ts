@@ -50,7 +50,7 @@ reportsRouter.get('/categories/:id/report', admin, async (req, res) => {
   });
   const entries = category.round.entries;
   const eventJudges = await prisma.judge.findMany({ where: { eventId: category.round.eventId }, orderBy: { id: 'asc' }, select: { name: true } });
-  const candidateIds = entries.map((entry) => entry.candidateId);
+  const candidateIds = entries.filter(entry => !entry.isWithdrawn).map((entry) => entry.candidateId);
   const judgeIds = category.judges.map((judge) => judge.judgeId);
   const scores = await prisma.score.findMany({
     where: { criterionId: { in: category.criteria.map((c) => c.id) }, candidateId: { in: candidateIds }, judgeId: { in: judgeIds },
@@ -60,7 +60,8 @@ reportsRouter.get('/categories/:id/report', admin, async (req, res) => {
   const visible = entries.filter((entry) => !groupValueId || entry.candidate.groupValues.some((group) => group.groupValue.id === groupValueId));
   const result = categoryResults({
     candidateIds,
-    activeCandidateIds: visible.map((entry) => entry.candidateId),
+    activeCandidateIds: candidateIds,
+    visibleCandidateIds: visible.map((entry) => entry.candidateId),
     judgeIds,
     criteria: category.criteria.map((c) => ({ id: c.id, maxPoints: Number(c.maxPoints), weight: c.weight === null ? null : Number(c.weight) })),
     scores: scores.map((score) => ({ ...score, points: Number(score.points) })),
@@ -86,7 +87,7 @@ reportsRouter.get('/categories/:id/report', admin, async (req, res) => {
     judgesSubmitted: result.submittedJudgeIds.length,
     complete: result.complete,
     rawMayDiffer: category.round.dropExtremes || category.criteria.some((c) => c.weight !== null) || new Set(category.criteria.map((c) => String(c.maxPoints))).size > 1,
-    rows: visible.map((entry) => ({ candidate: candidateDto(entry.candidate), score: averages.get(entry.candidateId) ?? null, rawTotal: rawTotals.get(entry.candidateId) ?? null, rawPercentage: rawTotals.has(entry.candidateId) && rawMaximum > 0 ? rawTotals.get(entry.candidateId)! / rawMaximum * 100 : null, rank: ranks.get(entry.candidateId) ?? null }))
+    rows: visible.map((entry) => ({ candidate: candidateDto(entry.candidate), isWithdrawn: entry.isWithdrawn, score: averages.get(entry.candidateId) ?? null, rawTotal: rawTotals.get(entry.candidateId) ?? null, rawPercentage: rawTotals.has(entry.candidateId) && rawMaximum > 0 ? rawTotals.get(entry.candidateId)! / rawMaximum * 100 : null, rank: ranks.get(entry.candidateId) ?? null }))
       .sort((a, b) => (a.rank ?? Number.MAX_SAFE_INTEGER) - (b.rank ?? Number.MAX_SAFE_INTEGER) || a.candidate.number - b.candidate.number),
   });
 });
@@ -120,7 +121,7 @@ reportsRouter.get('/events/:eventId/reports/combined-categories', admin, async (
   const maximum = ordered.reduce((sum, c, i) => sum.plus(c.criteria.reduce((s, cr) => s.plus(cr.maxPoints), new Prisma.Decimal(0)).times(c.judges.length).times(weightStrings[i])), new Prisma.Decimal(0));
   const rows = [...candidates.values()].filter((c) => !query.groupValueId || c.groupValues.some((g) => g.groupValue.id === query.groupValueId)).map((candidate) => {
     const values = ordered.map((c) => {
-      if (!c.round.entries.some((entry) => entry.candidateId === candidate.id)) return null;
+      if (!c.round.entries.some((entry) => entry.candidateId === candidate.id && !entry.isWithdrawn)) return null;
       const points = c.judges.flatMap((j) => c.criteria.map((cr) => cells.get(`${candidate.id}:${j.judgeId}:${cr.id}`)));
       return points.some((p) => p === undefined) ? null : points.reduce<Prisma.Decimal>((sum, p) => sum.plus(p!), new Prisma.Decimal(0));
     });
@@ -158,7 +159,7 @@ reportsRouter.get('/categories/:id/ballots', admin, async (req, res) => {
   const categoryAverages = new Map(round.categories.map((cat) => {
     const result = categoryResults({
       candidateIds: round.entries.map((entry) => entry.candidateId),
-      activeCandidateIds: round.entries.map((entry) => entry.candidateId),
+      activeCandidateIds: round.entries.filter(entry => !entry.isWithdrawn).map((entry) => entry.candidateId),
       judgeIds: cat.judges.map((judge) => judge.judgeId),
       criteria: cat.criteria.map((c) => ({ id: c.id, maxPoints: Number(c.maxPoints), weight: c.weight === null ? null : Number(c.weight) })),
       scores: scores.map((score) => ({ ...score, points: Number(score.points) })),
@@ -175,6 +176,7 @@ reportsRouter.get('/categories/:id/ballots', admin, async (req, res) => {
       const pair = tab.pairs.find((p) => p.a.id === e.candidateId || p.b.id === e.candidateId);
       return {
         candidate: candidateDto(e.candidate),
+        isWithdrawn: e.isWithdrawn,
         categories: Object.fromEntries(round.categories.map((c) => [c.id, categoryAverages.get(c.id)?.get(e.candidateId) ?? null])),
         score: closed ? (e.score === null ? null : Number(e.score)) : (standing?.score ?? null),
         rank: closed ? e.rank : (standing?.rank ?? null),
@@ -185,6 +187,7 @@ reportsRouter.get('/categories/:id/ballots', admin, async (req, res) => {
               votesFor: pair.a.id === e.candidateId ? pair.votesA : pair.votesB,
               votesAgainst: pair.a.id === e.candidateId ? pair.votesB : pair.votesA,
               won: pair.winnerId === e.candidateId,
+              voided: pair.voided,
             }
           : null,
       };
@@ -305,6 +308,7 @@ reportsRouter.get('/categories/:id/judges/:judgeId/report', admin, async (req, r
       }
       return {
         candidate: candidateDto(e.candidate),
+        isWithdrawn: e.isWithdrawn,
         points: Object.fromEntries(mine.map((m) => [m.criterionId, Number(m.points)])),
         total,
         submitted: round.kind === 'PAIR_VOTE' ? vote?.status === 'SUBMITTED' : mine.length > 0 && mine.every((m) => m.status === 'SUBMITTED'),

@@ -527,3 +527,18 @@ h1, h2, .report-title { text-wrap: balance; }
 .program-legend li { display: inline-flex; align-items: center; gap: 6px; }
 .program-legend .rung-bar { width: 16px; height: 8px; }
 .rung-track .roster-unknown { display: block; width: 16px; }
+
+.withdrawal-dialog {
+  width: min(90vw, 480px);
+  max-height: 90vh;
+  overflow: auto;
+  border: 0;
+  border-radius: 12px;
+  padding: 24px;
+}
+.withdrawal-dialog::backdrop { background: rgb(0 0 0 / 60%); }
+.withdrawal-dialog form { display: grid; gap: 12px; }
+.withdrawal-dialog .form-actions { margin-top: 4px; }
+.withdrawal-candidate { margin-top: 4px; font-weight: 600; }
+.withdrawal-dialog .notice ul { margin: 6px 0 0; padding-inline-start: 20px; }
+.candidate-status { margin: 8px 0 12px; color: var(--positive); }
