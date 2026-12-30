@@ -19,6 +19,13 @@ const blockers = {
   ODD: { text: 'Pair voting requires an even roster', label: 'Review roster', route: 'categories' },
 };
 
+const programStates = [
+  { state: 'current', label: 'Open for judging' },
+  { state: 'ready', label: 'Pending, roster known' },
+  { state: 'planned', label: 'Waiting for a cut' },
+  { state: 'done', label: 'Finalized' },
+] as const;
+
 type Snapshot = { status: EventCategory['status']; data: Tabulation | null; error: string | null };
 
 function ReadTabulation({ category, version, onResult }: {
@@ -151,7 +158,7 @@ export function EventOverviewPage({ event }: { event: EventDetail }) {
           return <li key={c.id}>
             <button type="button" className="rung overview-program-row" data-state={c.status === 'OPEN' ? 'current' : blocker === 'CUT' ? 'planned' : c.status === 'CLOSED' ? 'done' : 'ready'} aria-pressed={selected?.id === c.id} onClick={() => setSelection(c.id)}>
               <span className="rung-name">{c.name}<span className="sub">{status}</span></span>
-              <span className="rung-track" aria-hidden="true">{size > 0 && <span className="rung-bar" style={{ display: 'block', width: `${size / maxField * 100}%` }} />}</span>
+              <span className="rung-track" aria-hidden="true">{blocker === 'CUT' ? <span className="rung-bar roster-unknown" /> : size > 0 && <span className="rung-bar" style={{ display: 'block', width: `${size / maxField * 100}%` }} />}</span>
               <span className="rung-count">{blocker === 'CUT' ? 'Roster pending' : `${size} candidates`}
                 {c.fieldCut && <span className="sub">{c.fieldCut.name}</span>}
                 {c.status === 'OPEN' && <span className="sub">{t ? `${t.judges.filter(j => j.done).length}/${c.judgeIds.length} submitted` : 'Loading ballots…'}</span>}
@@ -159,6 +166,14 @@ export function EventOverviewPage({ event }: { event: EventDetail }) {
             </button>
           </li>;
         })}</ol>}
+        {categories.length > 0 && <div className="program-key">
+          <p className="meta">Bar length shows roster size when known. The outline around a row marks the selected category.</p>
+          <ul className="legend program-legend" aria-label="Program legend">
+            {programStates.map(({ state, label }) => <li key={state} data-state={state}>
+              <span className="rung-bar" aria-hidden="true" />{label}
+            </li>)}
+          </ul>
+        </div>}
         {selected && <>
           <div className="form-actions">
             {selectedBlocker && <Link className="btn" to={selectedBlocker === 'CUT' ? `cuts?target=${selected.id}` : blockers[selectedBlocker].route}>{blockers[selectedBlocker].label}</Link>}

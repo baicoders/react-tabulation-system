@@ -133,8 +133,8 @@ a { color: inherit; text-decoration: none; }
 .rung-name .sub { display: block; font-weight: 400; font-size: var(--fs-small); color: var(--muted); }
 .rung-track { position: relative; height: 24px; }
 .rung-bar { height: 100%; border-radius: 3px; background: var(--active); }
-.rung[data-state='current'] .rung-bar { background: var(--accent); }
-.rung[data-state='planned'] .rung-bar { background: transparent; border: 1px dashed var(--control); }
+.rung[data-state='current'] .rung-bar, .program-legend [data-state='current'] .rung-bar { background: var(--accent); }
+.rung[data-state='planned'] .rung-bar, .program-legend [data-state='planned'] .rung-bar { background: transparent; border: 1px dashed var(--control); }
 .rung-count { text-align: right; font-variant-numeric: tabular-nums; }
 .rung-count .sub { display: block; font-size: var(--fs-small); color: var(--muted); }
 .legend { display: flex; gap: 16px; color: var(--muted); font-size: var(--fs-small); }
@@ -313,7 +313,7 @@ th .sub { display: block; font-size: 11px; color: var(--faint); }
 @media (max-width: 860px) { .judge-sheet { margin: 0; } }
 
 /* The round that is ready to open next: pale teal, so the next step stands out from the closed rounds. */
-.rung[data-state='ready'] .rung-bar, .swatch.ready { background: var(--accent-pale); border: 1px solid var(--accent); }
+.rung[data-state='ready'] .rung-bar, .program-legend [data-state='ready'] .rung-bar, .swatch.ready { background: var(--accent-pale); border: 1px solid var(--accent); }
 
 /* ---------- pair votes: one row per pair, the judge's pick takes the accent ---------- */
 .pairs { display: grid; gap: 12px; max-width: 960px; }
@@ -513,3 +513,11 @@ h1, h2, .report-title { text-wrap: balance; }
 .overview-program-row[aria-pressed='true'] { background: var(--accent-pale); border-color: var(--accent); }
 .overview-program-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .overview-rail-heading { display: flex; justify-content: space-between; gap: 8px; }
+
+
+.program-key { margin-top: 12px; }
+.program-key .meta { margin: 0 0 6px; }
+.program-legend { list-style: none; padding: 0; margin: 0; gap: 6px 16px; }
+.program-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.program-legend .rung-bar { width: 16px; height: 8px; }
+.rung-track .roster-unknown { display: block; width: 16px; }

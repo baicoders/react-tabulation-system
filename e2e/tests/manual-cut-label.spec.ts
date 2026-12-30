@@ -16,6 +16,9 @@ test('a category awaiting a cut cannot open until its roster is set', async ({ p
   });
   await page.goto('/admin/events/4');
   const panel = page.locator('section.panel').filter({ has: page.getByRole('heading', { name: 'Program', exact: true }) });
-  await expect(panel).toContainText('Waiting for a cut');
+  await expect(panel.getByRole('button', { name: /^Opening Waiting for a cut/ })).toBeVisible();
+  const legend = panel.getByRole('list', { name: 'Program legend' });
+  await expect(legend.getByRole('listitem')).toHaveText(['Open for judging', 'Pending, roster known', 'Waiting for a cut', 'Finalized']);
+  await expect(panel.locator('.roster-unknown')).toHaveCSS('border-top-style', 'dashed');
   await expect(panel.getByRole('button', { name: 'Open Opening' })).toBeDisabled();
 });
