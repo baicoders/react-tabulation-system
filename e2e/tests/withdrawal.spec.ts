@@ -12,7 +12,7 @@ test('withdrawing from a live ballot keeps earned standings visible and prevents
   const phone = await newPage(browser, { width: 390, height: 844, mobile: true });
   try {
     const candidates = [];
-    for (const [index, name] of ['Ada Reyes', 'Bea Santos', 'Cleo Lim'].entries()) {
+    for (const [index, name] of ['Ada Reyes', 'Bea Santos', 'Cleo Lim', 'Dani Cruz'].entries()) {
       const candidate = await admin.call(root + '/candidates', 'POST', { number: index + 1, name });
       expect(candidate.status).toBe(201);
       candidates.push(candidate.data);
@@ -41,10 +41,25 @@ test('withdrawing from a live ballot keeps earned standings visible and prevents
     await expect(desktop.getByRole('spinbutton', { name: 'Performance for Ada Reyes' })).toBeVisible();
     await loginUi(page, 'admin', 'admin', adminPassword());
     await page.goto('/admin' + root + '/candidates');
-    await page.getByRole('row', { name: /Ada Reyes/ }).getByRole('button', { name: 'Withdraw', exact: true }).click();
+    const candidate = page.getByRole('row', { name: /Ada Reyes/ });
+    await expect(page.getByRole('columnheader', { name: 'Actions' })).toBeVisible();
+    await expect(candidate.getByRole('button', { name: 'Withdraw', exact: true })).toBeVisible();
+    if (process.env.SCREENSHOT_DIR) await shot(page, '01-admin-candidates-active');
+    await candidate.getByRole('button', { name: 'Withdraw', exact: true }).click();
     await page.getByLabel('Reason for withdrawal').fill('Candidate voluntarily withdrew.');
+    if (process.env.SCREENSHOT_DIR) await shot(page, '02-admin-withdraw-confirmation');
     await page.getByRole('dialog').getByRole('button', { name: 'Withdraw candidate' }).click();
-    await expect(page.getByRole('row', { name: /Ada Reyes/ })).toContainText('Withdrawn');
+    await expect(candidate).toContainText('Withdrawn');
+    await expect(page.getByText('Ada Reyes withdrawn.', { exact: true })).toBeVisible();
+    if (process.env.SCREENSHOT_DIR) await shot(page, '03-admin-candidate-withdrawn');
+
+    await candidate.getByRole('button', { name: 'Reinstate', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByText('Evening Gown', { exact: true })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Reinstate candidate' })).toBeDisabled();
+    if (process.env.SCREENSHOT_DIR) await shot(page, '05-admin-reinstatement-blocked');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
     await expect(desktop.getByRole('row', { name: /Ada Reyes/ })).toContainText('Withdrawn');
     await expect(desktop.getByRole('spinbutton', { name: 'Performance for Ada Reyes' })).toHaveCount(0);
     await expect(desktop.getByRole('spinbutton', { name: 'Performance for Bea Santos' })).toBeVisible();
@@ -64,6 +79,52 @@ test('withdrawing from a live ballot keeps earned standings visible and prevents
     await expect(row).toContainText('Withdrawn from event');
     await expect(row.getByRole('checkbox')).toBeDisabled();
     if (process.env.SCREENSHOT_DIR) await shot(page, 'withdrawal-cut-picker');
+
+    await page.goto('/admin' + root + '/candidates');
+    await candidate.getByRole('button', { name: 'Reinstate', exact: true }).click();
+    await expect(dialog.getByText('Evening Gown', { exact: true })).toBeVisible();
+    expect((await judge.call('/judge/scores', 'PUT', { categoryId: live.id, scores: candidates.slice(1).map(candidate => ({
+      candidateId: candidate.id, criterionId: live.criterionId, points: 8,
+    })) })).status).toBe(200);
+    expect((await judge.call(`/judge/categories/${live.id}/submit`, 'POST')).status).toBe(200);
+    expect((await admin.call(`/categories/${live.id}/close`, 'POST')).status).toBe(200);
+
+    const confirmReinstate = dialog.getByRole('button', { name: 'Reinstate candidate' });
+    await expect(confirmReinstate).toBeEnabled();
+    await expect(dialog.getByText(/pending categories where the candidate already has a roster spot/)).toBeVisible();
+    if (process.env.SCREENSHOT_DIR) {
+      await shot(page, '21-admin-reinstate-confirmation');
+      const mobileAdmin = await newPage(browser, { width: 390, height: 844, mobile: true });
+      try {
+        await loginUi(mobileAdmin, 'admin', 'admin', adminPassword());
+        await mobileAdmin.goto('/admin' + root + '/candidates');
+        await mobileAdmin.getByRole('row', { name: /Ada Reyes/ }).getByRole('button', { name: 'Reinstate', exact: true }).click();
+        await expect(mobileAdmin.getByRole('dialog').getByRole('button', { name: 'Reinstate candidate' })).toBeEnabled();
+        await shot(mobileAdmin, '04-mobile-reinstate-confirmation');
+      } finally {
+        await mobileAdmin.context().close();
+      }
+    }
+
+    let releaseRequest!: () => void;
+    const paused = new Promise<void>(resolve => { releaseRequest = resolve; });
+    await page.route(`**/api/candidates/${candidates[0].id}/withdrawal`, async route => {
+      await paused;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await confirmReinstate.click();
+      await expect(dialog.getByRole('button', { name: 'Reinstating…' })).toBeDisabled();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeVisible();
+      if (process.env.SCREENSHOT_DIR) await shot(page, '24-admin-reinstatement-saving');
+    } finally {
+      releaseRequest();
+    }
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText('Ada Reyes reinstated.', { exact: true })).toBeVisible();
+    await expect(candidate.getByRole('button', { name: 'Withdraw', exact: true })).toBeVisible();
+    if (process.env.SCREENSHOT_DIR) await shot(page, '22-admin-candidate-reinstated');
   } finally {
     await admin.call(root, 'DELETE');
     await desktop.context().close();
