@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api/client';
 import type { Group } from '../../api/types';
@@ -14,6 +14,7 @@ interface Candidate {
   id: number;
   number: number;
   name: string;
+  isWithdrawn: boolean;
   thumbUrl: string | null;
   photoUrl: string | null;
   groups: { id: number; name: string; groupId: number }[];
@@ -28,6 +29,33 @@ export function CandidatesPage() {
   const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [withdrawal, setWithdrawal] = useState<Candidate | null>(null);
+  const [reason, setReason] = useState('');
+  const [savingWithdrawal, setSavingWithdrawal] = useState(false);
+  const [withdrawalError, setWithdrawalError] = useState('');
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (withdrawal) dialog.current?.showModal();
+    else dialog.current?.close();
+  }, [withdrawal]);
+
+  async function changeWithdrawal(e: FormEvent) {
+    e.preventDefault();
+    if (!withdrawal) return;
+    setSavingWithdrawal(true);
+    setWithdrawalError('');
+    try {
+      await api(`/candidates/${withdrawal.id}/withdrawal`, { method: 'POST',
+        body: JSON.stringify({ isWithdrawn: !withdrawal.isWithdrawn, reason }) });
+      setWithdrawal(null);
+      reload();
+      reloadEvent();
+    } catch (err) {
+      setWithdrawalError(err instanceof Error ? err.message : 'Could not change eligibility.');
+    } finally {
+      setSavingWithdrawal(false);
+    }
+  }
   const q = useDebounced(search);
 
   // Back to page 1 whenever the filter changes.
@@ -59,6 +87,21 @@ export function CandidatesPage() {
 
   return (
     <section>
+      <dialog className="withdrawal-dialog" ref={dialog} onCancel={() => setWithdrawal(null)} aria-labelledby="withdrawal-title">
+        {withdrawal && <form onSubmit={changeWithdrawal}>
+          <h2 id="withdrawal-title">{withdrawal.isWithdrawn ? 'Reinstate candidate' : 'Withdraw candidate'}</h2>
+          <p>#{withdrawal.number} · {withdrawal.name}</p>
+          {withdrawal.isWithdrawn ? <p>Restore eligibility for pending and future categories.</p> : <>
+            <p>This candidate will become ineligible for ongoing and future categories. Finalized results and existing ballots will be preserved.</p>
+            <label className="field">Reason for withdrawal<textarea className="input" required maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></label>
+          </>}
+          {withdrawalError && <p role="alert" className="error">{withdrawalError}</p>}
+          <div className="form-actions">
+            <button type="button" className="btn" disabled={savingWithdrawal} onClick={() => setWithdrawal(null)}>Cancel</button>
+            <button className="btn primary" disabled={savingWithdrawal || (!withdrawal.isWithdrawn && !reason.trim())}>{withdrawal.isWithdrawn ? 'Reinstate candidate' : 'Withdraw candidate'}</button>
+          </div>
+        </form>}
+      </dialog>
       <div className="title-row">
         <div>
           <h1>Candidates</h1>
@@ -150,6 +193,7 @@ export function CandidatesPage() {
                     <CandidatePhoto src={c.thumbUrl} photoUrl={c.photoUrl} name={c.name} size={40} />
                     <span>
                       <span className="name">{c.name}</span>
+                      {c.isWithdrawn && <span className="sub">Withdrawn</span>}
                       {c.groups.length > 0 && <span className="sub phone-only">{c.groups.map((g) => g.name).join(' · ')}</span>}
                     </span>
                   </div>
@@ -164,6 +208,9 @@ export function CandidatesPage() {
                     {c.thumbUrl ? 'Replace' : 'Upload'}
                     <input type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => onUpload(c.id, e.target.files?.[0])} />
                   </label>
+                  {event.status !== 'CLOSED' && <button className="link-btn" type="button" onClick={() => {
+                    setReason(''); setWithdrawalError(''); setWithdrawal(c);
+                  }}>{c.isWithdrawn ? 'Reinstate' : 'Withdraw'}</button>}
                 </td>
               </tr>
             ))}

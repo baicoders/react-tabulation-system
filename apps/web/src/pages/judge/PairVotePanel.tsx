@@ -13,8 +13,9 @@ export interface PairRound {
   id: number;
   name: string;
   entries: number;
-  pairs: { id: number; a: PairCandidate; b: PairCandidate; myVote: number | null }[];
+  pairs: { id: number; a: PairCandidate; b: PairCandidate; myVote: number | null; voided?: boolean }[];
   voted: number;
+  drawn?: boolean;
   submitted: boolean;
 }
 
@@ -29,8 +30,9 @@ export function PairVotePanel({ round, onChange }: { round: PairRound; onChange:
   useEffect(() => setVotes(Object.fromEntries(round.pairs.map((p) => [p.id, p.myVote]))), [round]);
 
   const locked = round.submitted;
-  const voted = round.pairs.filter((p) => votes[p.id] != null).length;
-  const missing = round.pairs.length - voted;
+  const active = round.pairs.filter(pair => !pair.voided);
+  const voted = active.filter((p) => votes[p.id] != null).length;
+  const missing = active.length - voted;
 
   async function vote(pairId: number, winnerId: number) {
     const before = votes[pairId] ?? null;
@@ -46,7 +48,7 @@ export function PairVotePanel({ round, onChange }: { round: PairRound; onChange:
   }
 
   async function submit() {
-    if (!confirm(`Submit your ${round.pairs.length} votes in ${round.name}? They lock, and only the tabulator can let you change them.`)) return;
+    if (!confirm(`Submit your ${active.length} votes in ${round.name}? They lock, and only the tabulator can let you change them.`)) return;
     try {
       await api(`/judge/categories/${round.id}/submit-votes`, { method: 'POST' });
       onChange();
@@ -61,11 +63,11 @@ export function PairVotePanel({ round, onChange }: { round: PairRound; onChange:
         <div>
           <h1>{round.name}</h1>
           <p className="sub">
-            {locked
+            {round.drawn && !active.length ? 'No active pairs to vote on.' : locked
               ? 'Submitted. Your votes are locked; ask the tabulator if one needs changing.'
-              : round.pairs.length === 0
+              : active.length === 0
                 ? 'The tabulator is setting the pairs. Check again in a moment.'
-                : `Pick the winner of each pair. ${voted} of ${round.pairs.length} pairs voted.`}
+                : `Pick the winner of each pair. ${voted} of ${active.length} pairs voted.`}
           </p>
         </div>
         <div className="actions">
@@ -73,19 +75,19 @@ export function PairVotePanel({ round, onChange }: { round: PairRound; onChange:
             {status.kind === 'saved' && `Saved ${timeFmt.format(status.at)}`}
             {status.kind === 'error' && status.message}
           </span>
-          {!locked && round.pairs.length > 0 && (
+          {!locked && active.length > 0 && (
             <button className="btn primary" onClick={submit} disabled={missing > 0}>
               Submit votes
             </button>
           )}
-          {round.pairs.length === 0 && (
+          {!round.drawn && active.length === 0 && (
             <button className="btn" onClick={onChange}>
               Check again
             </button>
           )}
         </div>
       </div>
-      {!locked && missing > 0 && round.pairs.length > 0 && (
+      {!locked && missing > 0 && active.length > 0 && (
         <p className="meta" style={{ marginBottom: 12 }}>
           You can submit once every pair has a winner: {missing} to go.
         </p>
@@ -94,9 +96,9 @@ export function PairVotePanel({ round, onChange }: { round: PairRound; onChange:
       <ol className="pairs">
         {round.pairs.map((p, i) => (
           <li key={p.id} className="pair">
-            <span className="pair-label">Pair {i + 1}</span>
+            <span className="pair-label">Pair {i + 1}{p.voided ? ' · Voided after withdrawal' : ''}</span>
             {[p.a, p.b].map((c, side) => (
-              <PickButton key={c.id} candidate={c} picked={votes[p.id] === c.id} other={side === 0 ? p.b.name : p.a.name} disabled={locked} onPick={() => vote(p.id, c.id)} />
+              <PickButton key={c.id} candidate={c} picked={votes[p.id] === c.id} other={side === 0 ? p.b.name : p.a.name} disabled={locked || p.voided === true} onPick={() => vote(p.id, c.id)} />
             ))}
           </li>
         ))}

@@ -187,6 +187,7 @@ reportsRouter.get('/categories/:id/ballots', admin, async (req, res) => {
               votesFor: pair.a.id === e.candidateId ? pair.votesA : pair.votesB,
               votesAgainst: pair.a.id === e.candidateId ? pair.votesB : pair.votesA,
               won: pair.winnerId === e.candidateId,
+              voided: pair.voided,
             }
           : null,
       };

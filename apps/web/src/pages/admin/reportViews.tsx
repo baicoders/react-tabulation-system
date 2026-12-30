@@ -141,7 +141,7 @@ interface CategoryData {
   judgesSubmitted: number;
   complete: boolean;
   rawMayDiffer: boolean;
-  rows: { candidate: ReportCandidate; score: number | null; rawTotal: number | null; rawPercentage: number | null; rank: number | null }[];
+  rows: { candidate: ReportCandidate; isWithdrawn?: boolean; score: number | null; rawTotal: number | null; rawPercentage: number | null; rank: number | null }[];
 }
 
 export function CategoryReport({ event, params, set, version }: ViewProps) {
@@ -182,7 +182,7 @@ export function CategoryReport({ event, params, set, version }: ViewProps) {
         <thead><tr><th className="n">Rank</th><th className="n no-print">No.</th><th>Candidate</th><th className="n">Raw score</th><th className="n">Percentage</th>{showAll && <th className="n">Ranking score / 100</th>}</tr></thead>
         <tbody>{d.rows.map((r) => <tr key={r.candidate.id}>
           <td className="n">{r.rank ?? '-'}{r.rank !== null && d.rows.filter((row) => row.rank === r.rank).length > 1 ? ' (tie)' : ''}</td><td className="n no-print">{r.candidate.number}</td>
-          <td>{r.candidate.name}<span className="sub">{groupNames(r.candidate)}</span></td>
+          <td>{r.candidate.name}{r.isWithdrawn && <span className="sub">Withdrawn</span>}<span className="sub">{groupNames(r.candidate)}</span></td>
           <td className="n">{fmt(r.rawTotal)}</td><td className="n">{r.rawPercentage === null ? '-' : `${fmt(r.rawPercentage)}%`}</td>{showAll && <td className="n">{fmt(r.score)}</td>}
         </tr>)}</tbody>
       </table>
@@ -256,7 +256,7 @@ interface RoundData {
     rank: number | null;
     position: number | null;
     advanced: boolean | null;
-    pair: { opponent: { number: number; name: string }; votesFor: number; votesAgainst: number; won: boolean } | null;
+    pair: { opponent: { number: number; name: string }; votesFor: number; votesAgainst: number; won: boolean; voided?: boolean } | null;
   }[];
 }
 
@@ -299,7 +299,7 @@ export function RoundReport({ event, params, set, version }: ViewProps) {
       : [scope ? 'Place in group' : 'Rank', 'No.', 'Candidate', 'Groups', ...d.categories.map((c) => c.name), 'Score', 'Went on'];
     const rows = d.rows.map((r): Cell[] =>
       isPair
-        ? [r.position, r.candidate.number, r.candidate.name, groupNames(r.candidate), r.pair ? `No. ${r.pair.opponent.number} ${r.pair.opponent.name}` : null, r.pair?.votesFor ?? null, r.pair?.votesAgainst ?? null, r.pair ? (r.pair.won ? 'Yes' : 'No') : null, r.advanced === null ? null : r.advanced ? 'Yes' : 'No']
+        ? [r.position, r.candidate.number, r.candidate.name, groupNames(r.candidate), r.pair ? `No. ${r.pair.opponent.number} ${r.pair.opponent.name}` : null, r.pair?.votesFor ?? null, r.pair?.votesAgainst ?? null, r.pair ? (r.pair.voided ? 'Voided' : r.pair.won ? 'Yes' : 'No') : null, r.advanced === null ? null : r.advanced ? 'Yes' : 'No']
         : [r.position, r.candidate.number, r.candidate.name, groupNames(r.candidate), ...d.categories.map((c) => r.categories[c.id]), r.score, r.advanced === null ? null : r.advanced ? 'Yes' : 'No'],
     );
     downloadExcel(`${event.name} ${title}`, round!.name, [head, ...rows], meta(title, `${d.judgesSubmitted} of ${d.judges} judges submitted`));
@@ -385,7 +385,7 @@ export function RoundReport({ event, params, set, version }: ViewProps) {
                       <td className="n">{fmt(r.score)}</td>
                     </>
                   )}
-                  <td>{r.advanced === true ? <span className="pill pos">Went on</span> : r.advanced === false ? <span className="muted">Out</span> : isPair && r.pair?.won ? 'Won pair' : '-'}</td>
+                  <td>{r.advanced === true ? <span className="pill pos">Went on</span> : r.advanced === false ? <span className="muted">Out</span> : isPair && r.pair?.voided ? 'Voided' : isPair && r.pair?.won ? 'Won pair' : '-'}</td>
                 </tr>
               ))}
             </tbody>

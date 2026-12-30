@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '../../api/client';
+import { api, ApiError } from '../../api/client';
 import { useAuth } from '../../auth/AuthContext';
 import { CandidatePhoto } from '../../components/CandidatePhoto';
 import { Pagination } from '../../components/Pagination';
@@ -44,6 +44,7 @@ interface Row {
   thumbUrl: string | null;
   photoUrl: string | null;
   scores: Record<number, number>;
+  isWithdrawn?: boolean;
 }
 
 type Points = number | '';
@@ -77,7 +78,7 @@ interface RowProps {
 // Memoized: typing in one input re-renders that row only, not the whole sheet.
 const ScoreRow = memo(function ScoreRow({ row, criteria, edits, locked, onChange, onPhoto }: RowProps) {
   const value = (cid: number): Points | undefined => (edits && cid in edits ? edits[cid] : row.scores[cid]);
-  const total = categoryTotal(criteria, value);
+  const total = row.isWithdrawn ? null : categoryTotal(criteria, value);
   return (
     <tr>
       <td className="n judge-number">{row.number}</td>
@@ -86,7 +87,7 @@ const ScoreRow = memo(function ScoreRow({ row, criteria, edits, locked, onChange
           {row.photoUrl ? <button type="button" className="photo-button" onClick={() => onPhoto(row)} aria-label={`Enlarge photo of ${row.name}`}>
             <CandidatePhoto src={row.thumbUrl} name={row.name} size={40} interactive={false} />
           </button> : <CandidatePhoto src={row.thumbUrl} name={row.name} size={40} />}
-          <span className="name">{row.name}<span className="judge-mobile-number">No. {row.number}</span></span>
+          <span className="name">{row.name}{row.isWithdrawn && <span className="sub">Withdrawn</span>}<span className="judge-mobile-number">No. {row.number}</span></span>
         </div>
       </td>
       {criteria.map((cr) => {
@@ -94,7 +95,7 @@ const ScoreRow = memo(function ScoreRow({ row, criteria, edits, locked, onChange
         const invalid = v !== '' && (v < cr.min || v > cr.max);
         return (
           <td key={cr.id} className="n">
-            <input
+            {!row.isWithdrawn && <input
               type="number"
               inputMode="decimal"
               step="any"
@@ -105,7 +106,7 @@ const ScoreRow = memo(function ScoreRow({ row, criteria, edits, locked, onChange
               aria-invalid={invalid}
               aria-label={`${cr.name} for ${row.name}`}
               onChange={(e) => onChange(row.id, cr.id, e.target.value === '' ? '' : Number(e.target.value))}
-            />
+            />}
           </td>
         );
       })}
@@ -117,17 +118,17 @@ const ScoreRow = memo(function ScoreRow({ row, criteria, edits, locked, onChange
 // On narrow phones, show one candidate at a time in reading order instead of a wide grid.
 const ScoreCard = memo(function ScoreCard({ row, criteria, edits, locked, onChange, onPhoto }: RowProps) {
   const value = (cid: number): Points | undefined => (edits && cid in edits ? edits[cid] : row.scores[cid]);
-  const total = categoryTotal(criteria, value);
+  const total = row.isWithdrawn ? null : categoryTotal(criteria, value);
   return (
     <article className="judge-score-card" aria-label={`${row.name}, candidate ${row.number}`}>
       <header className="judge-card-header">
         {row.photoUrl ? <button type="button" className="photo-button" onClick={() => onPhoto(row)} aria-label={`Enlarge photo of ${row.name}`}>
           <CandidatePhoto src={row.thumbUrl} name={row.name} size={40} interactive={false} />
         </button> : <CandidatePhoto src={row.thumbUrl} name={row.name} size={40} />}
-        <div className="judge-card-identity"><span>Candidate {row.number}</span><h2>{row.name}</h2></div>
+        <div className="judge-card-identity"><span>Candidate {row.number}</span><h2>{row.name}</h2>{row.isWithdrawn && <span>Withdrawn</span>}</div>
         <div className="judge-card-total"><span>Total</span><strong>{total === null ? '—' : total.toFixed(2)}</strong></div>
       </header>
-      <div className="judge-card-criteria">
+      {!row.isWithdrawn && <div className="judge-card-criteria">
         {criteria.map((cr) => {
           const v = value(cr.id) ?? '';
           const invalid = v !== '' && (v < cr.min || v > cr.max);
@@ -138,7 +139,7 @@ const ScoreCard = memo(function ScoreCard({ row, criteria, edits, locked, onChan
             </label>
           );
         })}
-      </div>
+      </div>}
     </article>
   );
 });
@@ -148,10 +149,6 @@ export function ScoreSheetPage() {
   const sheet = useResource<Sheet>('/judge/sheet');
   // The tabulator opening or closing a round, toggling testing mode or letting this judge change scores
   // arrives as a live notice, so the sheet updates without the judge pressing anything.
-  const refreshSheet = useDebouncedCallback(() => sheet.reload());
-  useLiveUpdates(user?.eventId, (notice) => {
-    if (notice.type === 'round' || notice.type === 'event' || notice.type === 'judges') refreshSheet();
-  });
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -187,6 +184,10 @@ export function ScoreSheetPage() {
   useEffect(() => setPage(1), [q, pageSize]);
 
   const rows = usePaginated<Row>(category ? `/judge/categories/${category.id}/candidates` : null, { page, pageSize, q });
+  const refreshSheet = useDebouncedCallback(() => { sheet.reload(); rows.reload(); });
+  useLiveUpdates(user?.eventId, notice => {
+    if (notice.type === 'round' || notice.type === 'event' || notice.type === 'judges') refreshSheet();
+  });
   const locked = category?.submitted ?? false;
   const testingMode = sheet.data?.event.testingMode ?? false;
   const hasInvalidEdits = Boolean(category && Object.values(edits).some((row) => Object.entries(row).some(([criterionId, value]) => {
@@ -209,7 +210,14 @@ export function ScoreSheetPage() {
         try {
           await api('/judge/scores', { method: 'PUT', body: JSON.stringify({ categoryId, scores }) });
         } catch (err) {
+          const withdrawn = new Set(err instanceof ApiError && Array.isArray(err.body.withdrawnCandidateIds) ? err.body.withdrawnCandidateIds : []);
+          if (withdrawn.size) {
+            for (const [key, score] of pending.current) if (withdrawn.has(score.candidateId)) pending.current.delete(key);
+            setEdits(previous => Object.fromEntries(Object.entries(previous).filter(([id]) => !withdrawn.has(Number(id)))));
+            refreshSheet();
+          }
           for (const s of scores) {
+            if (withdrawn.has(s.candidateId)) continue;
             const key = `${s.candidateId}:${s.criterionId}`;
             if (!pending.current.has(key)) pending.current.set(key, s);
           }
@@ -227,7 +235,7 @@ export function ScoreSheetPage() {
     } finally {
       if (inFlight.current === saving) inFlight.current = null;
     }
-  }, [category, sheet]);
+  }, [category, sheet, refreshSheet]);
 
   // Debounced auto-save: one request after typing pauses for half a second. Out-of-range values are not sent.
   const queue = useCallback(
@@ -272,6 +280,7 @@ export function ScoreSheetPage() {
       const changes: Change[] = [];
       const next: Edits = { ...edits };
       for (const row of rows.data.items) {
+        if (row.isWithdrawn) continue;
         next[row.id] = { ...next[row.id] };
         for (const cr of category.criteria) {
           const current = cr.id in next[row.id] ? next[row.id][cr.id] : row.scores[cr.id];

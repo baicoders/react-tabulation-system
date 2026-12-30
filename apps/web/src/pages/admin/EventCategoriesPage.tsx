@@ -80,7 +80,7 @@ export function EventCategoriesPage({ event }: { event: EventDetail }) {
 function RosterEditor({ category, refresh }: { category: EventCategory; refresh: () => void }) {
   const [mode, setMode] = useState(category.rosterMode);
   const [selected, setSelected] = useState(category.candidateIds);
-  const candidates = useResource<{ id: number; number: number; name: string }[]>(mode === 'SELECTED' ? `/events/${category.eventId}/cut-candidates` : null);
+  const candidates = useResource<{ id: number; number: number; name: string; isWithdrawn?: boolean }[]>(mode === 'SELECTED' ? `/events/${category.eventId}/cut-candidates` : null);
   const { run, busy, error } = useAction(refresh);
   return <form onSubmit={event => {
     event.preventDefault();
@@ -93,7 +93,7 @@ function RosterEditor({ category, refresh }: { category: EventCategory; refresh:
       <button className="btn" disabled={busy || (mode === 'SELECTED' && !selected.length)}>Save roster</button>
     </div>
     {mode === 'SELECTED' && <div className="cut-picker">{candidates.data?.map(candidate => <label key={candidate.id}>
-      <input type="checkbox" checked={selected.includes(candidate.id)} onChange={event => setSelected(event.target.checked ? [...selected, candidate.id] : selected.filter(id => id !== candidate.id))} /> #{candidate.number} {candidate.name}
+      <input type="checkbox" disabled={candidate.isWithdrawn && !selected.includes(candidate.id)} checked={selected.includes(candidate.id)} onChange={event => setSelected(event.target.checked ? [...selected, candidate.id] : selected.filter(id => id !== candidate.id))} /> #{candidate.number} {candidate.name}{candidate.isWithdrawn && ' · Withdrawn'}
     </label>)}</div>}
     {(error || candidates.error) && <p className="error" role="alert">{error || candidates.error}</p>}
   </form>;

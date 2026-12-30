@@ -1,17 +1,18 @@
 import { useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api } from '../../api/client';
+import { api, ApiError } from '../../api/client';
 import type { EventCategory } from '../../api/types';
+import { useLiveUpdates } from '../../hooks/useLiveUpdates';
 import { useResource } from '../../hooks/useResource';
 import { useAction } from './EventCategoriesPage';
 import { useAdmin } from './AdminLayout';
 
-interface Candidate { id: number; number: number; name: string }
+interface Candidate { id: number; number: number; name: string; isWithdrawn?: boolean }
 interface Preview { roster: (Candidate & { score: string | null; rank: number | null })[]; destinations: { id: number; name: string }[] }
 interface Cut extends Preview { id: number; name: string; method: string; sourceIds: number[]; weights: string[]; count: number | null; includeTies: boolean; voidedAt: string | null; replacesId: number | null; correctionReason: string | null; actor: string }
 type SourceStandings = { id: number; name: string } & (
-  | { kind: 'SCORED'; results: { candidateId: number; score: string | null; rank: number | null }[] }
-  | { kind: 'PAIR_VOTE'; results: { candidateId: number; won: boolean; votesFor: number; votesAgainst: number }[] }
+  | { kind: 'SCORED'; results: { candidateId: number; isWithdrawn?: boolean; score: string | null; rank: number | null }[] }
+  | { kind: 'PAIR_VOTE'; results: { candidateId: number; isWithdrawn?: boolean; won: boolean; votesFor: number | null; votesAgainst: number | null }[] }
 );
 function toggle(list: number[], id: number) { return list.includes(id) ? list.filter(i => i !== id) : [...list, id]; }
 
@@ -21,6 +22,11 @@ export function AdvancementCutsPage({ eventId }: { eventId: number }) {
   const categories = useResource<EventCategory[]>(root + '/categories');
   const candidates = useResource<Candidate[]>(root + '/cut-candidates');
   const cuts = useResource<Cut[]>(root + '/cuts');
+  useLiveUpdates(eventId, notice => {
+    if (notice.type !== 'round') return;
+    categories.reload(); candidates.reload(); cuts.reload();
+    setPreview(null);
+  });
   const [name, setName] = useState('');
   const [method, setMethod] = useState('RANKED');
   const [sources, setSources] = useState<number[]>([]);
@@ -45,7 +51,10 @@ export function AdvancementCutsPage({ eventId }: { eventId: number }) {
   const possibleSources = all.filter(c => c.status === 'CLOSED' && (manual || c.kind === (ranked ? 'SCORED' : 'PAIR_VOTE')));
   const sourceIds = possibleSources.filter(c => sources.includes(c.id)).map(c => c.id);
   const eligible = new Set(possibleSources.filter(c => sourceIds.includes(c.id)).flatMap(c => c.candidateIds));
-  const candidateIds = selected.filter(id => eligible.has(id));
+  const canAdvance = new Set(possibleSources.filter(c => sourceIds.includes(c.id))
+    .flatMap(c => c.candidateIds.filter(id => !c.withdrawnCandidateIds?.includes(id)))
+    .filter(id => !candidates.data?.find(candidate => candidate.id === id)?.isWithdrawn));
+  const candidateIds = selected.filter(id => canAdvance.has(id));
   const possibleTargets = all.filter(c => c.status === 'PENDING' && c.rosterMode === 'CUT' && (!c.fieldCut || c.fieldCut.id === replacing));
   const targetIds = possibleTargets.filter(c => targets.includes(c.id)).map(c => c.id);
   const body = { name, method, targetIds, sourceIds, ...(ranked ? { weights: sourceIds.map(id => Number(weights[id] ?? '1')), count: Number(count), includeTies: ties } : manual ? { candidateIds } : {}), ...(replacing ? { replacesId: replacing, reason } : {}) };
@@ -68,7 +77,12 @@ export function AdvancementCutsPage({ eventId }: { eventId: number }) {
         return;
       }
       setPreview(null);
-      await api(root + '/cuts', { method: 'POST', body: JSON.stringify({ ...body, fingerprint: preview.fingerprint }) });
+      try {
+        await api(root + '/cuts', { method: 'POST', body: JSON.stringify({ ...body, fingerprint: preview.fingerprint }) });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409) { setPreview(null); candidates.reload(); categories.reload(); }
+        throw err;
+      }
       setPreview(null); setName(''); setSources([]); setSelected([]); setTargets([]); setTies(false); setReplacing(null); setReason('');
       cuts.reload(); categories.reload(); reloadEvent();
     });
@@ -95,7 +109,7 @@ export function AdvancementCutsPage({ eventId }: { eventId: number }) {
         <label><input type="checkbox" checked={ties} onChange={e => setTies(e.target.checked)} /> Include all ties at the cutoff</label></div>}
       {manual && <><h2 className="section-title">Candidates</h2>
         {sourceIds.length ? <ManualCutPicker key={sourceIds.join(',')} path={root + '/cuts/source-standings?sourceIds=' + sourceIds.join(',')}
-          candidates={(candidates.data ?? []).filter(c => eligible.has(c.id))} selected={candidateIds}
+          candidates={(candidates.data ?? []).filter(c => eligible.has(c.id))} eligible={canAdvance} selected={candidateIds}
           onToggle={id => setSelected(previous => toggle(previous, id))} />
           : <p>Choose a finalized source category to see its candidates.</p>}
       </>}
@@ -129,9 +143,10 @@ export function AdvancementCutsPage({ eventId }: { eventId: number }) {
   </section>;
 }
 
-function ManualCutPicker({ path, candidates, selected, onToggle }: {
+function ManualCutPicker({ path, candidates, eligible, selected, onToggle }: {
   path: string;
   candidates: Candidate[];
+  eligible: Set<number>;
   selected: number[];
   onToggle: (id: number) => void;
 }) {
@@ -177,11 +192,13 @@ function ManualCutPicker({ path, candidates, selected, onToggle }: {
           </th>)}
         </tr></thead>
         <tbody>{rows.map(candidate => <tr key={candidate.id}>
-          <td><input type="checkbox" aria-label={`Select #${candidate.number} ${candidate.name}`} checked={selected.includes(candidate.id)} onChange={() => onToggle(candidate.id)} /></td>
-          <td>{candidate.number}</td><th scope="row">{candidate.name}</th>
+          <td><input type="checkbox" aria-label={`Select #${candidate.number} ${candidate.name}`} disabled={!eligible.has(candidate.id)} checked={selected.includes(candidate.id)} onChange={() => onToggle(candidate.id)} /></td>
+          <td>{candidate.number}</td><th scope="row">{candidate.name}{!eligible.has(candidate.id) && <span className="sub">{candidate.isWithdrawn ? 'Withdrawn from event' : 'Ineligible in selected sources'}</span>}</th>
           {columns.map(column => {
             const result = column.cells.get(candidate.id);
             return <td key={column.id}>{!result ? 'Did not compete'
+              : result.isWithdrawn ? 'Withdrawn from category'
+              : 'won' in result && result.votesFor === null ? 'No pair outcome'
               : 'won' in result ? `${result.won ? 'Won' : 'Lost'} · ${result.votesFor}–${result.votesAgainst}`
               : result.rank === null || result.score === null ? 'Result unavailable'
               : `#${result.rank} · ${Number(result.score).toFixed(2)}`}</td>;

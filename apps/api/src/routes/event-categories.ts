@@ -18,7 +18,7 @@ type Tx = Prisma.TransactionClient;
 const includeRubric = {
   categories: { include: { criteria: { orderBy: { order: 'asc' as const } }, judges: true } },
   entries: { select: { candidateId: true, isWithdrawn: true } },
-  fieldCut: { select: { id: true, name: true } }, _count: { select: { entries: { where: { isWithdrawn: false } } } },
+  fieldCut: { select: { id: true, name: true, targets: { select: { status: true } } } }, _count: { select: { entries: { where: { isWithdrawn: false } } } },
 };
 type CategoryRow = Prisma.RoundGetPayload<{ include: typeof includeRubric }>;
 const openingMessages = {
@@ -50,16 +50,22 @@ function categoryDto(row: CategoryRow, eventCandidates: number) {
   const [rubric] = row.categories;
   return { id: row.id, eventId: row.eventId, name: row.name, order: row.order, kind: row.kind, status: row.status,
     rosterMode: row.rosterMode, candidateIds: row.entries.map(e => e.candidateId), criteria: rubric.criteria, judgeIds: rubric.judges.map(j => j.judgeId),
-    fieldCut: row.fieldCut, withdrawnCandidateIds: row.entries.filter(entry => entry.isWithdrawn).map(entry => entry.candidateId), openBlocker: openingBlocker(row, row.rosterMode === 'ALL' ? eventCandidates : row._count.entries), entries: row._count.entries, dropExtremes: row.dropExtremes };
+    fieldCut: row.fieldCut && { id: row.fieldCut.id, name: row.fieldCut.name },
+    destinationCorrectionAvailable: row.fieldCut?.targets.some(target => target.status !== 'PENDING') && row.entries.some(entry => entry.isWithdrawn) &&
+      ['EMPTY', 'ODD'].includes(openingBlocker(row, row._count.entries) ?? ''),
+    withdrawnCandidateIds: row.entries.filter(entry => entry.isWithdrawn).map(entry => entry.candidateId), openBlocker: openingBlocker(row, row.rosterMode === 'ALL' ? eventCandidates : row._count.entries), entries: row._count.entries, dropExtremes: row.dropExtremes };
 }
 
 eventCategories.get('/events/:eventId/categories', admin, async (req, res) => {
   const eventId = id.parse(req.params.eventId);
-  const [rows, count] = await Promise.all([
+  const [rows, count, corrections] = await Promise.all([
     prisma.round.findMany({ where: { eventId }, orderBy: { order: 'asc' }, include: includeRubric }),
     prisma.candidate.count({ where: { eventId, isWithdrawn: false } }),
+    prisma.auditLog.findMany({ where: { eventId, action: 'cut.destination.correct' }, select: { details: true } }),
   ]);
-  res.json(rows.map(row => categoryDto(row, count)));
+  const corrected = new Set(corrections.map(({ details }) => details as { categoryId: number; cutId: number } | null)
+    .filter(details => details !== null).map(details => `${details.categoryId}:${details.cutId}`));
+  res.json(rows.map(row => ({ ...categoryDto(row, count), destinationCorrected: corrected.has(`${row.id}:${row.fieldCutId}`) })));
 });
 
 eventCategories.post('/events/:eventId/categories', admin, async (req, res) => {
@@ -316,8 +322,7 @@ eventCategories.put('/categories/:id/destination-correction', admin, async (req,
       throw new CategoryActionError('Choose eligible candidates from the original source categories.');
     const blocker = openingBlocker(current.row, candidateIds.length);
     if (blocker) throw new CategoryActionError(openingMessages[blocker]);
-    // Keep withdrawn entries as part of the participation record. Only edit active membership.
-    await tx.roundEntry.deleteMany({ where: { roundId: categoryId, isWithdrawn: false, candidateId: { notIn: candidateIds } } });
+    await tx.roundEntry.deleteMany({ where: { roundId: categoryId, candidateId: { notIn: candidateIds } } });
     await tx.roundEntry.createMany({ data: candidateIds.map(candidateId => ({ roundId: categoryId, candidateId })), skipDuplicates: true });
     await tx.auditLog.create({ data: {
       eventId, actor: req.user!.name, action: 'cut.destination.correct',
@@ -365,7 +370,7 @@ eventCategories.post(['/events/:eventId/cuts', '/events/:eventId/cuts/preview'],
       const chosen = new Set(body.candidateIds);
       const eligible = new Set(sources.flatMap(source => source.entries.filter(entry => !entry.isWithdrawn).map(entry => entry.candidateId)));
       roster = candidates.filter(c => chosen.has(c.id) && eligible.has(c.id)).map(c => ({ ...c, score: null, rank: null }));
-      if (roster.length !== chosen.size) throw new CategoryActionError('Choose candidates from the source category rosters.', 400);
+      if (roster.length !== chosen.size) throw new CategoryActionError('Choose candidates who are still eligible in the source category rosters.', preview ? 400 : 409);
     } else if (body.method === 'PAIR_WINNERS') {
       const [source] = sources;
       if (source.kind !== 'PAIR_VOTE') throw new CategoryActionError('Choose a finalized pair-vote category.');
