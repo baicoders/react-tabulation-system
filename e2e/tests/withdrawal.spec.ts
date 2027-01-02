@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { Api, adminPassword, loginUi, newPage, shot } from './helpers';
 
 test('withdrawing from a live ballot keeps earned standings visible and prevents future selection', async ({ browser, page }) => {
-  const admin = await Api.login('admin', 'admin', adminPassword());
+  const admin = await Api.login('admin', adminPassword());
   const events = (await admin.call('/events')).data;
   test.skip(events.some((event: { status: string }) => event.status === 'ACTIVE'), 'Use a scratch stack without a live event.');
   const event = await admin.call('/events', 'POST', { name: 'Withdrawal rehearsal' });
@@ -28,7 +28,7 @@ test('withdrawing from a live ballot keeps earned standings visible and prevents
     const [source, live] = categories;
     expect((await admin.call(root + '/judges', 'POST', { name: 'Rehearsal Judge', password: 'browser-test', categoryIds: categories.map(category => category.id) })).status).toBe(201);
     expect((await admin.call(root, 'PATCH', { status: 'ACTIVE' })).status).toBe(200);
-    const judge = await Api.login('judge', 'Rehearsal Judge', 'browser-test');
+    const judge = await Api.login('Rehearsal Judge', 'browser-test');
     expect((await admin.call(`/categories/${source.id}/open`, 'POST')).status).toBe(200);
     expect((await judge.call('/judge/scores', 'PUT', { categoryId: source.id, scores: candidates.map((candidate, index) => ({
       candidateId: candidate.id, criterionId: source.criterionId, points: 10 - index,

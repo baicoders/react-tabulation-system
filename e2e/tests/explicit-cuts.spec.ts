@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { Api, adminPassword, loginUi } from './helpers';
 
 test('an admin sets up independent ballots and applies a combined cut from their finalized scores', async ({ browser, page }) => {
-  const admin = await Api.login('admin', 'admin', adminPassword());
+  const admin = await Api.login('admin', adminPassword());
   const { data: events } = await admin.call('/events');
   test.skip(events.some((e: { status: string }) => e.status === 'ACTIVE'), 'Run this live-judge test on a scratch stack without another active event.');
   const created = await admin.call('/events', 'POST', { name: 'Explicit cuts browser test' });

@@ -15,10 +15,10 @@ Errors come back as `{ "error": "message" }`. Invalid input returns `400` with `
 
 | Method | Path | Auth | Body | Response |
 | --- | --- | --- | --- | --- |
-| POST | `/auth/login` | None | `{ role: "admin" \| "judge", username, password }` | `{ token, user }` |
+| POST | `/auth/login` | None | `{ username, password }` | `{ token, user }` |
 | GET | `/auth/me` | Admin or judge | | `{ user }` |
 
-Judges log in to the event whose status is `ACTIVE`. The username is the judge's name.
+One form serves both roles, and the role comes back in `user.role`. An admin types their username; a judge types their name in the event whose status is `ACTIVE`. A wrong password returns `401` with the same message for both, and after 10 wrong passwords in 5 minutes from one client the API returns `429`.
 
 ## Events (admin)
 

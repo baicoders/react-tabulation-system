@@ -23,7 +23,7 @@ async function main() {
     return data as T;
   }
   try {
-    const admin = await post<{ token: string }>('/auth/login', { role: 'admin', username: config.ADMIN_USERNAME, password: config.ADMIN_PASSWORD });
+    const admin = await post<{ token: string }>('/auth/login', { username: config.ADMIN_USERNAME, password: config.ADMIN_PASSWORD });
     token = admin.token;
     const event = await post<{ id: number }>('/events', { name });
     const root = '/events/' + event.id;
@@ -37,7 +37,7 @@ async function main() {
     }
     await post(root + '/judges', { name: judgeName, password: judgePassword, categoryIds: categories.map(c => c.id) });
     await post(root, { status: 'ACTIVE' }, 'PATCH');
-    const judge = await post<{ token: string }>('/auth/login', { role: 'judge', username: judgeName, password: judgePassword });
+    const judge = await post<{ token: string }>('/auth/login', { username: judgeName, password: judgePassword });
     for (const [i, c] of categories.slice(0, 2).entries()) {
       await post(`/categories/${c.id}/open`);
       token = judge.token;

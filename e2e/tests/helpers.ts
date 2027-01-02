@@ -36,8 +36,7 @@ export async function shot(page: Page, name: string, fullPage = false) {
 
 export async function loginUi(page: Page, role: 'admin' | 'judge', name: string, password: string) {
   await page.goto('/login');
-  if (role === 'admin') await page.getByRole('button', { name: 'Admin', exact: true }).click();
-  await page.getByLabel(role === 'admin' ? 'Username' : 'Your name').fill(name);
+  await page.getByLabel('Name or username').fill(name);
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Log in' }).click();
   await page.waitForURL(role === 'admin' ? /\/admin/ : /\/judge/);
@@ -67,11 +66,11 @@ export async function newPage(browser: Browser, opts: { width?: number; height?:
 export class Api {
   constructor(private token: string) {}
 
-  static async login(role: 'admin' | 'judge', username: string, password: string) {
+  static async login(username: string, password: string) {
     const r = await fetch(`${BASE}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role, username, password }),
+      body: JSON.stringify({ username, password }),
     });
     const body = await r.json();
     expect(r.status, `login ${username}`).toBe(200);

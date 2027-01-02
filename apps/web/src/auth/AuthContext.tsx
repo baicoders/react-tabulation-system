@@ -13,7 +13,7 @@ export interface User {
 interface AuthState {
   user: User | null;
   loading: boolean;
-  login: (role: Role, username: string, password: string) => Promise<User>;
+  login: (username: string, password: string) => Promise<User>;
   logout: () => void;
 }
 
@@ -32,10 +32,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => setLoading(false));
   }, []);
 
-  const login = useCallback(async (role: Role, username: string, password: string) => {
+  const login = useCallback(async (username: string, password: string) => {
     const res = await api<{ token: string; user: User }>('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ role, username, password }),
+      body: JSON.stringify({ username, password }),
     });
     setToken(res.token);
     setUser(res.user);

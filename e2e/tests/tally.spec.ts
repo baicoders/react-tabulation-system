@@ -50,7 +50,7 @@ async function portrait(page: Page, hue: number): Promise<Buffer> {
 }
 
 test.beforeAll(async () => {
-  admin = await Api.login('admin', 'admin', adminPassword());
+  admin = await Api.login('admin', adminPassword());
   const events = (await admin.call('/events')).data;
   const demo = events.find((e: any) => e.name.includes('(demo)'));
   expect(demo, 'run the demo seed first: docker compose exec api node dist/seed-demo.js').toBeTruthy();
@@ -156,14 +156,13 @@ test('settings: the school name, logo and color on every screen', async ({ brows
   await page.context().close();
 });
 
-test('login: judge and admin, wrong password', async ({ browser }) => {
+test('login: one form for admins and judges, wrong password', async ({ browser }) => {
   const page = await newPage(browser);
   await page.goto('/login');
-  await expect(page.getByRole('heading', { name: 'Log in to score' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Log in' })).toBeVisible();
   await shot(page, '01-login-judge');
 
-  await page.getByRole('button', { name: 'Admin', exact: true }).click();
-  await page.getByLabel('Username').fill('admin');
+  await page.getByLabel('Name or username').fill('admin');
   await page.getByLabel('Password').fill('not-the-password');
   await page.getByRole('button', { name: 'Log in' }).click();
   await expect(page.locator('.error')).toBeVisible();
@@ -319,7 +318,7 @@ test('judging: score sheet, live standings and category finalization', async ({ 
   await expect(judge.getByText(/submitted/i).first()).toBeVisible();
   await shot(judge, '17-judge-submitted');
 
-  for (const name of JUDGES.filter((n) => n !== 'Marites Uy')) await judgeScoresOpenRound(await Api.login('judge', name, JUDGE_PASSWORD));
+  for (const name of JUDGES.filter((n) => n !== 'Marites Uy')) await judgeScoresOpenRound(await Api.login(name, JUDGE_PASSWORD));
   const close = overview.getByRole('button', { name: 'Finalize Production Number' });
   await expect(overview.locator('aside').getByText('Submitted', { exact: true })).toHaveCount(JUDGES.length);
   await expect(close).toBeEnabled();
@@ -336,7 +335,7 @@ test('judging: score sheet, live standings and category finalization', async ({ 
 
 async function scoreCategory(name: string) {
   expect((await admin.call(`/categories/${roundId(name)}/open`, 'POST')).status).toBe(200);
-  for (const judge of JUDGES) await judgeScoresOpenRound(await Api.login('judge', judge, JUDGE_PASSWORD));
+  for (const judge of JUDGES) await judgeScoresOpenRound(await Api.login(judge, JUDGE_PASSWORD));
   await closeRound(admin, roundId(name));
 }
 
@@ -378,7 +377,7 @@ test('advancement feeds separate categories, including pair voting', async ({ br
   await loginUi(judge, 'judge', 'Marites Uy', JUDGE_PASSWORD);
   await expect(judge.getByRole('heading', { name: 'Deba Teh' })).toBeVisible();
   await shot(judge, '21-judge-pair-vote');
-  for (const name of JUDGES) await judgeVotesOpenRound(await Api.login('judge', name, JUDGE_PASSWORD));
+  for (const name of JUDGES) await judgeVotesOpenRound(await Api.login(name, JUDGE_PASSWORD));
   await closeRound(admin, roundId('Deba Teh'));
   await applyCut('Deba Teh', ['Witty Questions'], 5, true);
   await scoreCategory('Witty Questions');
