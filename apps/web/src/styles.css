@@ -259,9 +259,6 @@ select.input { border-color: var(--field); }
 .login-card .brand { padding: 0; margin: 0 0 4px; }
 .login-card h1 { font-size: var(--fs-title); line-height: 28px; font-weight: 600; }
 .login-submit { height: 40px; }
-.segmented { display: flex; padding: 2px; border-radius: 8px; background: var(--raised); }
-.segmented button { flex: 1; height: 32px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
-.segmented button[aria-pressed='true'] { background: var(--surface); color: var(--text); font-weight: 500; }
 
 
 /* ---------- phone and tablet: the frame disappears, the sheet becomes the screen ---------- */
@@ -453,7 +450,7 @@ h1, h2, .report-title { text-wrap: balance; }
 @media screen and (max-width: 860px) {
   .login-card { min-width: 0; padding: 24px; }
   .login-card .input { min-height: 44px; font-size: 16px; }
-  .login-card .segmented button, .login-card .login-submit { min-height: 44px; font-size: 16px; }
+  .login-card .login-submit { min-height: 44px; font-size: 16px; }
   .login-card .field, .login-card .live-event { font-size: 16px; }
   .judge-app { display: block; font-size: 16px; line-height: 1.5; }
   .judge-bar { min-height: 60px; gap: 8px; flex-wrap: wrap; padding: 8px 16px; }

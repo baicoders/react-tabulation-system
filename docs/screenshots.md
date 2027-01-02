@@ -11,7 +11,7 @@ The demo event, Hara ng ACLC Ormoc 2026, is one pageant event in the system. Its
 | Test | What it checks |
 | --- | --- |
 | Settings | System name, organization, colour and logo saved in Settings; a bad colour is refused; changes reach the menu, the browser tab and the login page; the school's branding is put back before any screenshot; event details save |
-| Login | Judge and admin login, a wrong password shows an error |
+| Login | One login form for judges and admins, a wrong password shows an error |
 | Events | The list, status tabs, search, creating an event |
 | Import | A CSV of 6 candidates previews, imports, and appears in the list |
 | Candidates | Photo upload from the page, search, group filter, pagination, the add form |

@@ -361,7 +361,7 @@ On another PC on the same network, open a browser and go to the server's address
 
 ### Step 10. First login and branding
 
-1. On the login page choose **Admin** and log in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from `.env`.
+1. Log in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from `.env`.
 2. Open **Settings** and set the system name, the school's full name, the seal (a square PNG with a transparent background prints best) and the brand colour.
 3. Open **All events > New event** and set up the first event. The checklist in [docs/deployment.md](docs/deployment.md) walks through groups, candidates, categories, judges, a rehearsal in testing mode and the event day itself.
 
@@ -383,6 +383,7 @@ docker compose exec api node dist/seed-demo.js
 | Judges' PCs cannot open the page | Check the IP with `ipconfig`, that the network is Private and the firewall rule exists (step 8), and that both PCs are on the same network. Try `http://<server-ip>` from the server PC itself first. |
 | `api` keeps restarting | Run `docker compose logs api`. Usually a password with a symbol in `.env`; use letters and numbers only. |
 | Cannot log in as admin | The account was created with the values from the first start. Check `.env`; if the password was changed afterwards, set a new `ADMIN_USERNAME` and run `docker compose up -d` to create that admin. |
+| `Too many attempts` after wrong passwords | The login page stops guessing after 10 wrong passwords in 5 minutes, per PC. Wait 5 minutes, or restart the `api` service to clear the count. |
 
 ### Updating to the category-first version
 

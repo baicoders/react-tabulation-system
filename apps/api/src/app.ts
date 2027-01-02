@@ -21,6 +21,9 @@ import { IncompatibleMeasurementsError } from './scoring/measurement';
 export function createApp() {
   const app = express();
 
+  // nginx is the only hop in front of the API. Trust it so req.ip is the judge's PC,
+  // not the web container: otherwise the login rate limit would cover the whole school.
+  app.set('trust proxy', 1);
   app.use(cors());
   app.use(express.json({ limit: '10mb' }));
   // Picture file names change on every upload, so they can be cached for a long time.
